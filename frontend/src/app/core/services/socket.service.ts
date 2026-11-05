@@ -1,4 +1,4 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, NgZone, inject, signal } from '@angular/core';
 import { io, Socket } from 'socket.io-client';
 import { environment } from '../../../environments/environment';
 
@@ -1004,9 +1004,16 @@ const BANNED_PLAYERS_KEY = 'quien-soy-online-banned-players';
 const HOST_RECONNECT_LOBBY_KEY = 'quien-soy-online-host-reconnect-lobby';
 const HOST_RECONNECT_CONFIG_KEY = 'quien-soy-online-host-reconnect-config';
 const HEARTBEAT_INTERVAL_MS = 5000;
+/**
+ * Mensajes muy frecuentes de los minijuegos en directo (posiciones de los demas): se atienden fuera de Angular para que
+ * no repasen toda la pantalla cada vez que llegan y no le quiten tiempo a los controles de este jugador. Solo guardan
+ * datos en signals que lee el bucle de dibujo.
+ */
+const HOT_EVENTS = new Set(['match:race-pos', 'match:sn-move', 'match:bm-move']);
 
 @Injectable({ providedIn: 'root' })
 export class SocketService {
+  private readonly zone = inject(NgZone);
   private socket?: Socket;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
 
@@ -1048,9 +1055,16 @@ export class SocketService {
       return;
     }
 
-    this.socket = io(environment.socketUrl, {
-      transports: ['websocket', 'polling'],
-    });
+    // La conexion vive fuera de Angular: el resto de mensajes vuelven a entrar (como siempre) y los frecuentes no.
+    const socket = this.zone.runOutsideAngular(() =>
+      io(environment.socketUrl, {
+        transports: ['websocket', 'polling'],
+      }),
+    );
+    const listen = socket.on.bind(socket);
+    socket.on = ((eventName: string, handler: (...args: unknown[]) => void) =>
+      listen(eventName, HOT_EVENTS.has(eventName) ? handler : (...args: unknown[]) => this.zone.run(() => handler(...args)))) as typeof socket.on;
+    this.socket = socket;
 
     this.socket.on('connect', () => {
       this.connected.set(true);
@@ -1821,18 +1835,20 @@ export class SocketService {
         return;
       }
 
-      this.socket.emit(eventName, { ...payload, playerSecret: this.playerSecret }, (response: RoomResponse) => {
-        if (response.ok && response.lobby) {
-          this.lobby.set(response.lobby);
-          this.startHeartbeat(response.lobby.code);
-        }
+      this.socket.emit(eventName, { ...payload, playerSecret: this.playerSecret }, (response: RoomResponse) =>
+        this.zone.run(() => {
+          if (response.ok && response.lobby) {
+            this.lobby.set(response.lobby);
+            this.startHeartbeat(response.lobby.code);
+          }
 
-        if (response.ok && response.match) {
-          this.applyMatchState(response.match);
-        }
+          if (response.ok && response.match) {
+            this.applyMatchState(response.match);
+          }
 
-        resolve(response);
-      });
+          resolve(response);
+        }),
+      );
     });
   }
 

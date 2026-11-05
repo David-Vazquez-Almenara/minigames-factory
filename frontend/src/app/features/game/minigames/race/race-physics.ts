@@ -1,7 +1,8 @@
 // Fisica sencilla de los coches de la Carrera (vista desde arriba): acelerar, frenar, girar con algo de inercia
-// (la velocidad tarda un poco en seguir al morro: un pelin de derrape), cesped mas lento, barandillas en los
-// puentes y conteo de vueltas siguiendo la linea central (sin saltar de tramo en los cruces).
-import { RACE_LAPS, Track, distanceToCenter, trackIndexNear } from './race-tracks';
+// (la velocidad tarda un poco en seguir al morro: un pelin de derrape), cesped mas lento, muros que no se pueden
+// atravesar, agua (se vuelve a la carretera), barandillas en los puentes y conteo de vueltas siguiendo la linea
+// central (sin saltar de tramo en los cruces).
+import { Track, distanceToCenter, insidePolygon, trackIndexAnywhere, trackIndexNear, wallCellKey } from './race-tracks';
 
 export const CAR = {
   maxRoad: 640,
@@ -13,11 +14,14 @@ export const CAR = {
   steer: 2.5,
   gripRoad: 7,
   gripGrass: 3.4,
-  /** Fuera de la pista (lejos) durante este tiempo: vuelve a la carretera. */
-  respawnAfterMs: 3000,
+  /** Muy lejos de la carretera (perdido) durante este tiempo: vuelve a ella. */
+  respawnAfterMs: 8000,
   length: 46,
   width: 26,
+  /** Radio del coche contra los muros. */
+  radius: 16,
 };
+const WALL_CELL = 256;
 
 export interface CarInput {
   throttle: boolean;
@@ -75,7 +79,55 @@ export interface StepEvents {
   missedCheckpoint?: number;
   /** Ha cruzado la meta sin pasar por todos los puntos de control: la vuelta no cuenta. */
   lapRejected?: boolean;
+  /** Choque contra un muro (con su fuerza, 0-1). */
+  wall?: number;
+  /** Se ha caido al agua (y vuelve a la carretera). */
+  splash?: boolean;
   wrongWay: boolean;
+}
+
+/** Empuja el coche fuera de los muros que toca y le quita la velocidad que llevaba contra ellos. */
+function collideWalls(track: Track, car: CarState): number {
+  const radius = CAR.radius;
+  const cell = track.wallCells.get(wallCellKey(Math.floor(car.x / WALL_CELL), Math.floor(car.y / WALL_CELL)));
+  let impact = 0;
+
+  if (!cell) {
+    return 0;
+  }
+
+  for (const segment of cell) {
+    const ax = track.walls[segment * 4];
+    const ay = track.walls[segment * 4 + 1];
+    const dx = track.walls[segment * 4 + 2] - ax;
+    const dy = track.walls[segment * 4 + 3] - ay;
+    const t = Math.max(0, Math.min(1, ((car.x - ax) * dx + (car.y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    const px = car.x - (ax + dx * t);
+    const py = car.y - (ay + dy * t);
+    const distance = Math.hypot(px, py);
+
+    if (distance >= radius || distance === 0) {
+      continue;
+    }
+
+    // Fuera del muro, hacia el lado en el que estaba el coche.
+    const nx = px / distance;
+    const ny = py / distance;
+    car.x += nx * (radius - distance);
+    car.y += ny * (radius - distance);
+    const into = car.vx * nx + car.vy * ny;
+
+    if (into < 0) {
+      // Rebote pequeno y, si iba de morro contra el muro, frenazo.
+      car.vx -= nx * into * 1.3;
+      car.vy -= ny * into * 1.3;
+      const facing = Math.cos(car.angle) * nx + Math.sin(car.angle) * ny;
+      car.speed *= facing < -0.4 ? 0.35 : 0.9;
+      impact = Math.max(impact, Math.min(1, -into / CAR.maxRoad));
+    }
+  }
+
+  return impact;
 }
 
 /** El coche cuenta como dentro del punto de control si alguna parte de el pasa por el arco (sobre la carretera). */
@@ -118,12 +170,26 @@ export function stepCar(track: Track, car: CarState, input: CarInput, dt: number
   car.x += car.vx * dt;
   car.y += car.vy * dt;
 
-  // Sigue su tramo de la linea central (con mas margen hacia delante si se ha ido lejos).
+  // Muros (por encima de un puente se pasa por arriba de ellos).
+  if (!track.upper[car.index]) {
+    const impact = collideWalls(track, car);
+
+    if (impact > 0) {
+      events.wall = impact;
+    }
+  }
+
+  // Sigue su tramo de la linea central (con mas margen hacia delante si se ha ido lejos; y si se ha perdido por el
+  // campo, el punto mas cercano de toda la vuelta).
   const previous = car.index;
   car.index = trackIndexNear(track, car.x, car.y, car.index, 30, distance > track.width ? 150 : 60);
 
-  // Puente: barandillas a los lados (no se puede salir de el).
-  if (track.upper[car.index]) {
+  if (distanceToCenter(track, car.x, car.y, car.index) > track.width * 1.5) {
+    car.index = trackIndexAnywhere(track, car.x, car.y);
+  }
+
+  // Puentes (por encima de otro tramo o del agua): barandillas a los lados (no se puede salir de ellos).
+  if (track.railed[car.index]) {
     const offset = distanceToCenter(track, car.x, car.y, car.index);
 
     if (offset > half - CAR.width / 2) {
@@ -173,7 +239,7 @@ export function stepCar(track: Track, car: CarState, input: CarInput, dt: number
       car.lap += 1;
       car.checkpoint = 0;
 
-      if (car.lap >= RACE_LAPS && !car.finished) {
+      if (car.lap >= track.laps && !car.finished) {
         car.finished = true;
         events.finished = true;
       } else {
@@ -192,11 +258,14 @@ export function stepCar(track: Track, car: CarState, input: CarInput, dt: number
   const along = car.vx * Math.cos(track.angles[car.index]) + car.vy * Math.sin(track.angles[car.index]);
   events.wrongWay = along < -60;
 
-  // Muy lejos de la pista un buen rato: vuelve a la carretera (parado y mirando hacia delante).
-  const far = distanceToCenter(track, car.x, car.y, car.index) > track.width * 1.3;
-  car.offRoadMs = far ? car.offRoadMs + dt * 1000 : 0;
+  // Al agua (fuera de la carretera): vuelve a ella al momento. Y muy lejos de la pista un buen rato, tambien
+  // (parado y mirando hacia delante).
+  const offset = distanceToCenter(track, car.x, car.y, car.index);
+  const wet = offset > track.width / 2 && track.water.some((polygon) => insidePolygon(polygon, car.x, car.y));
+  car.offRoadMs = offset > track.width * 3 ? car.offRoadMs + dt * 1000 : 0;
 
-  if (car.offRoadMs >= CAR.respawnAfterMs) {
+  if (wet || car.offRoadMs >= CAR.respawnAfterMs) {
+    events.splash = wet;
     car.x = track.xs[car.index];
     car.y = track.ys[car.index];
     car.angle = track.angles[car.index];

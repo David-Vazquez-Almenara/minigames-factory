@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, ElementRef, HostListener, OnDestroy, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, NgZone, OnDestroy, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { AudioService } from '../../../../core/services/audio.service';
 import { GameTimerService } from '../../../../core/services/game-timer.service';
 import { MatchService } from '../../../../core/services/match.service';
@@ -41,6 +41,7 @@ export class SnakeComponent implements AfterViewInit, OnDestroy {
   private readonly matchService = inject(MatchService);
   private readonly audioService = inject(AudioService);
   private readonly timerService = inject(GameTimerService);
+  private readonly zone = inject(NgZone);
   private readonly rootRef = viewChild.required<ElementRef<HTMLElement>>('root');
   private readonly canvasRef = viewChild.required<ElementRef<HTMLCanvasElement>>('canvas');
   private readonly topBarRef = viewChild.required<ElementRef<HTMLElement>>('topBar');
@@ -154,19 +155,25 @@ export class SnakeComponent implements AfterViewInit, OnDestroy {
     }
 
     this.updateInsets();
-    const loop = () => {
-      if (this.destroyed) {
-        return;
-      }
+    // Bucle y teclado fuera de Angular: cada fotograma y cada giro van directos a la serpiente, sin repasar toda la
+    // pantalla (lo que se ve en la interfaz se actualiza solo a traves de sus signals).
+    this.zone.runOutsideAngular(() => {
+      window.addEventListener('keydown', this.onKeydown);
+      const loop = () => {
+        if (this.destroyed) {
+          return;
+        }
 
-      this.frameHandle = requestAnimationFrame(loop);
-      this.tick();
-    };
-    loop();
+        this.frameHandle = requestAnimationFrame(loop);
+        this.tick();
+      };
+      loop();
+    });
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
+    window.removeEventListener('keydown', this.onKeydown);
     cancelAnimationFrame(this.frameHandle);
     this.insetObserver?.disconnect();
     this.board?.dispose();
@@ -174,15 +181,14 @@ export class SnakeComponent implements AfterViewInit, OnDestroy {
 
   /* --------------------------------- Mandos --------------------------------- */
 
-  @HostListener('window:keydown', ['$event'])
-  onKeydown(event: KeyboardEvent): void {
+  private readonly onKeydown = (event: KeyboardEvent): void => {
     const direction = KEYS[event.code];
 
     if (direction) {
       event.preventDefault();
       this.turn(direction);
     }
-  }
+  };
 
   /** Giro (en cola: hasta dos seguidos; nunca media vuelta sobre si misma). */
   turn(direction: Direction, event?: Event): void {

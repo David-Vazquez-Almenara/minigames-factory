@@ -414,7 +414,7 @@ const MINIGAMES = [
     id: 'race',
     title: 'Carrera',
     description:
-      'Carrera de coches a 2 vueltas. Acelera con ↑ o W, frena con ↓ o S y gira con ← → o A D (o con los botones). Por el césped vas más lento. Pasa por todos los puntos de control en orden en cada vuelta (si te saltas uno, la vuelta no cuenta). Gana quien llega primero; si no terminas a tiempo, -15.',
+      'Carrera de coches (de 2 a 5 vueltas, según el circuito). Acelera con ↑ o W, frena con ↓ o S y gira con ← → o A D (o con los botones). Fuera de la carretera vas más lento, los muros no se atraviesan y si caes al agua vuelves a la carretera. Pasa por todos los puntos de control en orden en cada vuelta (si te saltas uno, la vuelta no cuenta). Gana quien llega primero; si no terminas a tiempo, -15.',
     image: 'assets/minigames/race.png',
     accent: '#ffd9a8',
     minPlayers: 2,
@@ -7473,12 +7473,15 @@ function toPublicSnake(sn) {
 // - Cada circuito tiene un tiempo maximo: quien no termina se queda sin terminar (-15). Entre los que terminan,
 //   escalera de 30 (primero) a 0 (ultimo).
 
+// Las vueltas de cada mapa (las mismas que en el cliente): mas en los circuitos cortos, para que todas las carreras
+// duren algo mas de un minuto.
 const RACE_MAPS = [
-  { id: 'bosque', timeLimitMs: 600000 },
-  { id: 'circuito', timeLimitMs: 600000 },
-  { id: 'canon', timeLimitMs: 600000 },
+  { id: 'autodromo', laps: 5, timeLimitMs: 600000 },
+  { id: 'cruce', laps: 4, timeLimitMs: 600000 },
+  { id: 'bosque', laps: 2, timeLimitMs: 600000 },
+  { id: 'lagos', laps: 2, timeLimitMs: 600000 },
+  { id: 'rizo', laps: 5, timeLimitMs: 600000 },
 ];
-const RACE_LAPS = 2;
 // Semaforo de salida: 3, 2, 1, ¡ya!
 const RACE_LEAD_MS = 4000;
 const RACE_DNF_POINTS = -15;
@@ -7496,7 +7499,7 @@ function setupRace(room) {
   specialRound.race = {
     stage: 'racing',
     mapId: map.id,
-    laps: RACE_LAPS,
+    laps: map.laps,
     startsAt,
     endsAt: startsAt + map.timeLimitMs,
     players: new Map(ids.map((playerId, slot) => [playerId, { slot, x: null, y: null, a: 0, progress: 0, index: null, checkpoint: 0, finishMs: null, seq: 0 }])),

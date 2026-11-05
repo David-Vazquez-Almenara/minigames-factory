@@ -8,9 +8,9 @@ import { getPlayerColor } from '../../../../shared/player-colors';
 import { BOWLING_MAX_LANES, BowlingLaneView, BowlingScene } from './bowling-scene';
 import { BowlingSimulation, simulateBowling } from './bowling-sim';
 
-// Ida y vuelta completa de cada medidor: muy rapidos, para que acertar direccion y efecto sea dificil.
-const DIRECTION_PERIOD_MS = 470;
-const SPIN_PERIOD_MS = 400;
+// Ida y vuelta completa de cada medidor (al ritmo de la primera version: se puede apuntar con calma).
+const DIRECTION_PERIOD_MS = 1100;
+const SPIN_PERIOD_MS = 900;
 
 type AimStep = 'direction' | 'spin' | 'thrown';
 

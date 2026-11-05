@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, ElementRef, HostListener, OnDestroy, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, NgZone, OnDestroy, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { AudioService } from '../../../../core/services/audio.service';
 import { GameTimerService } from '../../../../core/services/game-timer.service';
 import { MatchService } from '../../../../core/services/match.service';
@@ -7,7 +7,7 @@ import { PlayerAvatarComponent } from '../../../../shared/components/player-avat
 import { getPlayerColor } from '../../../../shared/player-colors';
 import { BoardCar, RaceBoard } from './race-board';
 import { CarState, carProgress, createCar, stepCar } from './race-physics';
-import { RACE_LAPS, TRACKS, Track, buildTrack, gridSlot } from './race-tracks';
+import { TRACKS, Track, buildTrack, gridSlot } from './race-tracks';
 
 // Cada cuanto se envia la posicion propia y con cuanto retraso se dibuja a los demas (para que se muevan suaves).
 const SEND_MS = 100;
@@ -36,6 +36,7 @@ export class RaceComponent implements AfterViewInit, OnDestroy {
   private readonly matchService = inject(MatchService);
   private readonly audioService = inject(AudioService);
   private readonly timerService = inject(GameTimerService);
+  private readonly zone = inject(NgZone);
   private readonly rootRef = viewChild.required<ElementRef<HTMLElement>>('root');
   private readonly canvasRef = viewChild.required<ElementRef<HTMLCanvasElement>>('canvas');
   private readonly minimapRef = viewChild.required<ElementRef<HTMLCanvasElement>>('minimap');
@@ -52,6 +53,8 @@ export class RaceComponent implements AfterViewInit, OnDestroy {
   private readonly touchHeld = new Set<Control>();
   private spectateTimer = 0;
   private flashTimer = 0;
+  private lastHudAt = 0;
+  private lastBumpAt = 0;
   private lastCountdown = '';
 
   readonly currentPlayerId = this.matchService.currentPlayerId;
@@ -166,19 +169,29 @@ export class RaceComponent implements AfterViewInit, OnDestroy {
       this.ensureTrack(state);
     }
 
-    const loop = () => {
-      if (this.destroyed) {
-        return;
-      }
+    // Bucle y teclado fuera de Angular: cada fotograma y cada tecla van directos al coche, sin repasar toda la
+    // pantalla (los textos del HUD se actualizan solos a traves de sus signals).
+    this.zone.runOutsideAngular(() => {
+      window.addEventListener('keydown', this.onKeydown);
+      window.addEventListener('keyup', this.onKeyup);
+      window.addEventListener('blur', this.onBlur);
+      const loop = () => {
+        if (this.destroyed) {
+          return;
+        }
 
-      this.frameHandle = requestAnimationFrame(loop);
-      this.tick();
-    };
-    loop();
+        this.frameHandle = requestAnimationFrame(loop);
+        this.tick();
+      };
+      loop();
+    });
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
+    window.removeEventListener('keydown', this.onKeydown);
+    window.removeEventListener('keyup', this.onKeyup);
+    window.removeEventListener('blur', this.onBlur);
     clearTimeout(this.spectateTimer);
     cancelAnimationFrame(this.frameHandle);
     this.board?.dispose();
@@ -186,8 +199,7 @@ export class RaceComponent implements AfterViewInit, OnDestroy {
 
   /* --------------------------------- Mandos --------------------------------- */
 
-  @HostListener('window:keydown', ['$event'])
-  onKeydown(event: KeyboardEvent): void {
+  private readonly onKeydown = (event: KeyboardEvent): void => {
     const control = KEYS[event.code];
 
     if (!control) {
@@ -206,22 +218,20 @@ export class RaceComponent implements AfterViewInit, OnDestroy {
     }
 
     this.held.add(control);
-  }
+  };
 
-  @HostListener('window:keyup', ['$event'])
-  onKeyup(event: KeyboardEvent): void {
+  private readonly onKeyup = (event: KeyboardEvent): void => {
     const control = KEYS[event.code];
 
     if (control) {
       this.held.delete(control);
     }
-  }
+  };
 
-  @HostListener('window:blur')
-  onBlur(): void {
+  private readonly onBlur = (): void => {
     this.held.clear();
     this.touchHeld.clear();
-  }
+  };
 
   press(control: Control, event: Event): void {
     event.preventDefault();
@@ -283,7 +293,7 @@ export class RaceComponent implements AfterViewInit, OnDestroy {
         this.car.lap = Math.floor(me.progress / this.track.length);
         this.car.checkpoint = Math.min(me.checkpoint || 0, this.track.checkpoints.length);
         this.checkpoint.set(this.car.checkpoint);
-        this.lap.set(Math.max(1, Math.min(RACE_LAPS, this.car.lap + 1)));
+        this.lap.set(Math.max(1, Math.min(this.track.laps, this.car.lap + 1)));
       }
 
       if (me.finishMs !== null) {
@@ -305,7 +315,8 @@ export class RaceComponent implements AfterViewInit, OnDestroy {
     const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
     const serverNow = this.matchService.serverNow();
-    this.elapsedMs.set(Math.max(0, serverNow - state.startsAt));
+    // El reloj del HUD en decimas (si se pusiera cada fotograma, Angular repasaria la pantalla 60 veces por segundo).
+    this.elapsedMs.set(Math.floor(Math.max(0, serverNow - state.startsAt) / 100) * 100);
     this.countdownSounds();
     const car = this.car;
 
@@ -314,15 +325,29 @@ export class RaceComponent implements AfterViewInit, OnDestroy {
       const events = stepCar(track, car, { throttle: controls.has('gas'), brake: controls.has('brake'), steer: (controls.has('right') ? 1 : 0) - (controls.has('left') ? 1 : 0) }, dt);
       this.wrongWay.set(events.wrongWay);
       this.respawning.set(car.offRoadMs > 600);
-      this.speedKmh.set(Math.round(Math.abs(car.speed) * 0.3));
+
+      if (now - this.lastHudAt >= 120) {
+        this.lastHudAt = now;
+        this.speedKmh.set(Math.round(Math.abs(car.speed) * 0.3));
+      }
 
       if (events.lap !== undefined && events.lap >= 0) {
-        this.lap.set(Math.min(RACE_LAPS, events.lap + 1));
+        this.lap.set(Math.min(track.laps, events.lap + 1));
 
         if (events.lap > 0) {
-          this.showFlash(events.lap + 1 === RACE_LAPS ? '¡Última vuelta!' : `Vuelta ${events.lap + 1}`);
+          this.showFlash(events.lap + 1 === track.laps ? '¡Última vuelta!' : `Vuelta ${events.lap + 1}`);
           this.audioService.playSfx('acierto', { gain: 0.7 });
         }
+      }
+
+      // Golpe contra un muro (solo los fuertes, y no seguidos) y caida al agua.
+      if (events.wall !== undefined && events.wall > 0.25 && now - this.lastBumpAt > 400) {
+        this.lastBumpAt = now;
+        this.audioService.playSfx('rebote', { gain: Math.min(1, events.wall + 0.3) });
+      }
+
+      if (events.splash) {
+        this.audioService.playSfx('chapuzon');
       }
 
       if (events.checkpoint !== undefined) {

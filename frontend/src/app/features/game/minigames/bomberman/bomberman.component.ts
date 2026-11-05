@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, ElementRef, HostListener, OnDestroy, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, NgZone, OnDestroy, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { AudioService } from '../../../../core/services/audio.service';
 import { GameTimerService } from '../../../../core/services/game-timer.service';
 import { MatchService } from '../../../../core/services/match.service';
@@ -47,6 +47,7 @@ export class BombermanComponent implements AfterViewInit, OnDestroy {
   private readonly matchService = inject(MatchService);
   private readonly audioService = inject(AudioService);
   private readonly timerService = inject(GameTimerService);
+  private readonly zone = inject(NgZone);
   private readonly rootRef = viewChild.required<ElementRef<HTMLElement>>('root');
   private readonly canvasRef = viewChild.required<ElementRef<HTMLCanvasElement>>('canvas');
   private readonly topBarRef = viewChild.required<ElementRef<HTMLElement>>('topBar');
@@ -189,19 +190,29 @@ export class BombermanComponent implements AfterViewInit, OnDestroy {
     }
 
     this.updateInsets();
-    const loop = () => {
-      if (this.destroyed) {
-        return;
-      }
+    // Bucle y teclado fuera de Angular: cada fotograma y cada tecla van directos al personaje, sin repasar toda la
+    // pantalla (lo que se ve en la interfaz se actualiza solo a traves de sus signals).
+    this.zone.runOutsideAngular(() => {
+      window.addEventListener('keydown', this.onKeydown);
+      window.addEventListener('keyup', this.onKeyup);
+      window.addEventListener('blur', this.onBlur);
+      const loop = () => {
+        if (this.destroyed) {
+          return;
+        }
 
-      this.frameHandle = requestAnimationFrame(loop);
-      this.tick();
-    };
-    loop();
+        this.frameHandle = requestAnimationFrame(loop);
+        this.tick();
+      };
+      loop();
+    });
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
+    window.removeEventListener('keydown', this.onKeydown);
+    window.removeEventListener('keyup', this.onKeyup);
+    window.removeEventListener('blur', this.onBlur);
     cancelAnimationFrame(this.frameHandle);
     this.insetObserver?.disconnect();
     this.board?.dispose();
@@ -209,8 +220,7 @@ export class BombermanComponent implements AfterViewInit, OnDestroy {
 
   /* --------------------------------- Mandos --------------------------------- */
 
-  @HostListener('window:keydown', ['$event'])
-  onKeydown(event: KeyboardEvent): void {
+  private readonly onKeydown = (event: KeyboardEvent): void => {
     // Bomba: Espacio o Intro.
     if (event.code === 'Space' || event.code === 'Enter' || event.code === 'NumpadEnter') {
       event.preventDefault();
@@ -238,22 +248,20 @@ export class BombermanComponent implements AfterViewInit, OnDestroy {
     if (!event.repeat) {
       this.queued = direction;
     }
-  }
+  };
 
-  @HostListener('window:keyup', ['$event'])
-  onKeyup(event: KeyboardEvent): void {
+  private readonly onKeyup = (event: KeyboardEvent): void => {
     const direction = KEYS[event.code];
 
     if (direction) {
       this.held = this.held.filter((item) => item !== direction);
     }
-  }
+  };
 
-  @HostListener('window:blur')
-  onBlur(): void {
+  private readonly onBlur = (): void => {
     this.held = [];
     this.touchDirection = null;
-  }
+  };
 
   /** Cruceta en pantalla: mientras se mantiene pulsada, el personaje sigue andando. */
   pressDirection(direction: Direction, event: Event): void {
