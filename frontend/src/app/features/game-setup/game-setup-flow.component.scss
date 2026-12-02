@@ -84,6 +84,148 @@ input[type='checkbox'] {
   display: grid;
 }
 
+/* ------------------------- Tipo de partida al crear ------------------------ */
+
+.mode-select {
+  display: grid;
+  gap: 10px;
+}
+
+.mode-section-title {
+  margin: 6px 0 0;
+  font-size: 0.85rem;
+  font-weight: 950;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.mode-card {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  color: #000;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  background-color: #fff7ec;
+  border: 3px solid #000;
+  border-radius: 16px;
+  box-shadow: 0 4px 0 #000;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+
+  &:hover:not(.disabled) {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 0 #000;
+  }
+
+  &.minigames-card {
+    background-color: #e6e0ff;
+  }
+
+  &.impostor-card {
+    background-color: #ffd4d4;
+  }
+
+  &.bingo-card {
+    background-color: #fff0a8;
+  }
+
+  &.monopoly-card {
+    background-color: #c8f0d2;
+  }
+
+  &.disabled {
+    cursor: default;
+    opacity: 0.5;
+    box-shadow: none;
+  }
+}
+
+.mode-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  font-size: 2rem;
+}
+
+.mode-image {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border: 2px solid #000;
+  border-radius: 12px;
+}
+
+.mode-text {
+  display: grid;
+  gap: 2px;
+
+  strong {
+    font-size: 1.1rem;
+    font-weight: 950;
+  }
+
+  small {
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+}
+
+.game-summary {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px;
+  background-color: #ffd4d4;
+  border: 3px solid #000;
+  border-radius: 16px;
+
+  img {
+    width: 72px;
+    height: 72px;
+    object-fit: cover;
+    border: 2px solid #000;
+    border-radius: 12px;
+  }
+
+  div {
+    display: grid;
+    gap: 4px;
+  }
+
+  &.bingo-summary {
+    background-color: #fff0a8;
+  }
+
+  &.monopoly-summary {
+    background-color: #c8f0d2;
+  }
+
+  .summary-icon {
+    display: grid;
+    place-items: center;
+    width: 72px;
+    height: 72px;
+    font-size: 2.6rem;
+  }
+
+  strong {
+    font-size: 1.15rem;
+    font-weight: 950;
+  }
+
+  small {
+    font-size: 0.82rem;
+    font-weight: 700;
+  }
+}
+
 .avatar-field {
   display: grid;
   grid-template-columns: auto 1fr;

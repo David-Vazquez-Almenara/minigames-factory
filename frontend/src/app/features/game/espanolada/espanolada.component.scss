@@ -1,0 +1,965 @@
+// Pantalla completa: el tablero 3D de fondo y la interfaz encima (sin filtros de desenfoque: van lentos).
+:host {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  color: #111;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.espanolada {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  user-select: none;
+}
+
+.scene-host {
+  position: absolute;
+  inset: 0;
+
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+}
+
+.minimap {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  z-index: 4;
+  width: 190px;
+  height: 190px;
+  pointer-events: none;
+  background-color: rgba(0, 0, 0, 0.25);
+  border: 3px solid #000;
+  border-radius: 12px;
+}
+
+/* ------------------------------ Dados (numeros) ---------------------------- */
+
+// Solo el numero (blanco con contorno negro para que se lea sobre cualquier fondo).
+.dice-number {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  font-size: 2rem;
+  font-weight: 1000;
+  line-height: 1;
+  color: #fff;
+  pointer-events: none;
+  text-shadow:
+    -2px -2px 0 #000,
+    2px -2px 0 #000,
+    -2px 2px 0 #000,
+    2px 2px 0 #000,
+    0 4px 6px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  will-change: transform, opacity;
+
+  &.sum {
+    font-size: 3.2rem;
+    color: #ffd23f;
+  }
+}
+
+/* --------------------------------- Arriba --------------------------------- */
+
+.turn-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+  font-weight: 900;
+  white-space: nowrap;
+  background-color: #fff7ec;
+  border: 3px solid #000;
+  border-radius: 999px;
+  box-shadow: 0 3px 0 #000;
+  transform: translateX(-50%);
+
+  &.mine {
+    background-color: #fff176;
+  }
+}
+
+.money {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 4;
+  display: grid;
+  padding: 6px 16px;
+  text-align: right;
+  background-color: #c8f0d2;
+  border: 3px solid #000;
+  border-radius: 16px;
+  box-shadow: 0 3px 0 #000;
+
+  span {
+    font-size: 0.75rem;
+    font-weight: 800;
+  }
+
+  strong {
+    font-size: 1.6rem;
+    font-weight: 1000;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &.broke {
+    background-color: #ffcdd2;
+  }
+}
+
+/* ------------------------------- Jugadores -------------------------------- */
+
+.players {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  z-index: 4;
+  display: grid;
+  gap: 6px;
+  width: 220px;
+  max-height: 60vh;
+  overflow-y: auto;
+  transform: translateY(-50%);
+}
+
+.player-row {
+  display: grid;
+  gap: 4px;
+  padding: 6px 8px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  background-color: #fff7ec;
+  border: 3px solid #000;
+  border-left: 8px solid var(--shirt);
+  border-radius: 12px;
+
+  &.turn {
+    background-color: #fff176;
+  }
+
+  &.out {
+    opacity: 0.5;
+  }
+}
+
+.player-head {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 6px;
+
+  b {
+    overflow: hidden;
+    font-size: 0.85rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  small {
+    font-size: 0.75rem;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+}
+
+.mini-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-height: 4px;
+
+  i {
+    width: 12px;
+    height: 16px;
+    border: 1.5px solid #000;
+    border-radius: 3px;
+  }
+}
+
+.mini-cards i.mortgaged {
+    background-image: repeating-linear-gradient(45deg, rgba(0, 0, 0, 0.55) 0 2px, transparent 2px 5px);
+  }
+
+/* --------------------------- Panel de mi turno ---------------------------- */
+
+// Izquierda, a media altura (enfrente del panel de jugadores).
+.turn-panel {
+  position: absolute;
+  top: 50%;
+  left: 14px;
+  z-index: 5;
+  display: grid;
+  gap: 10px;
+  width: 230px;
+  transform: translateY(-50%);
+
+  button {
+    width: 100%;
+  }
+
+  &.debt .panel-note {
+    background-color: #ffcdd2;
+  }
+}
+
+.panel-note {
+  margin: 0;
+  padding: 8px 12px;
+  font-weight: 800;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-radius: 14px;
+}
+
+.panel-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #fff;
+  text-shadow:
+    -1px -1px 0 #000,
+    1px -1px 0 #000,
+    -1px 1px 0 #000,
+    1px 1px 0 #000;
+}
+
+.error-toast {
+  position: absolute;
+  top: 70px;
+  left: 50%;
+  z-index: 12;
+  margin: 0;
+  padding: 8px 16px;
+  font-weight: 900;
+  background-color: #ffcdd2;
+  border: 3px solid #000;
+  border-radius: 999px;
+  transform: translateX(-50%);
+}
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+button.roll-button,
+button.buy,
+button.secondary {
+  padding: 12px 24px;
+  font: inherit;
+  font-size: 1.15rem;
+  font-weight: 1000;
+  color: #000;
+  cursor: pointer;
+  background-color: #ffd23f;
+  border: 3px solid #000;
+  border-radius: 16px;
+  box-shadow: 0 4px 0 #000;
+  transition: transform 120ms ease;
+
+  &:hover:not(:disabled) {
+    transform: translateY(-2px);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+  }
+
+  small {
+    font-size: 0.8rem;
+  }
+}
+
+button.roll-button {
+  display: grid;
+  font-size: 1.4rem;
+  animation: pulse 900ms ease-in-out infinite alternate;
+}
+
+button.buy {
+  background-color: #8ee08e;
+}
+
+button.secondary {
+  background-color: #fff;
+}
+
+/* ------------------------------- Ventanas -------------------------------- */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background-color: rgba(0, 0, 0, 0.3);
+
+  &.dark {
+    background-color: rgba(0, 0, 0, 0.65);
+  }
+}
+
+// Comprar: solo la tarjeta y los botones, sin caja alrededor.
+.offer {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+
+  h2 {
+    margin: 0;
+    color: #fff;
+    text-shadow:
+      -2px -2px 0 #000,
+      2px -2px 0 #000,
+      -2px 2px 0 #000,
+      2px 2px 0 #000;
+  }
+
+  .countdown {
+    padding: 2px 12px;
+    background-color: #fff;
+    border: 2px solid #000;
+    border-radius: 999px;
+  }
+}
+
+.results,
+.player-card {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 18px;
+  background-color: #fff7ec;
+  border: 4px solid #000;
+  border-radius: 20px;
+  box-shadow: 0 6px 0 #000;
+
+  h2 {
+    margin: 0;
+  }
+}
+
+.countdown {
+  font-weight: 900;
+}
+
+.chance-card {
+  display: grid;
+  gap: 12px;
+  width: min(440px, 92vw);
+  padding: 22px;
+  text-align: center;
+  background-color: #ffb74d;
+  border: 4px solid #000;
+  border-radius: 20px;
+  box-shadow: 0 6px 0 #000;
+  animation: card-in 400ms cubic-bezier(0.18, 0.88, 0.3, 1.3) both;
+
+  &.community {
+    background-color: #90caf9;
+  }
+
+  .deck {
+    font-size: 1.4rem;
+    font-weight: 1000;
+  }
+
+  button {
+    justify-self: center;
+  }
+
+  p {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 800;
+  }
+}
+
+/* --------------------------- Escritura (tarjeta) -------------------------- */
+
+.deed {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  width: 150px;
+  height: 210px;
+  overflow: hidden;
+  font-size: 0.62rem;
+  text-align: left;
+  background-color: #fffdf6;
+  border: 3px solid #000;
+  border-radius: 10px;
+
+  header {
+    display: grid;
+    gap: 2px;
+    padding: 6px;
+    text-align: center;
+    color: #fff;
+    text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;
+    background-color: var(--deed-color);
+    border-bottom: 3px solid #000;
+
+    small {
+      font-size: 0.55rem;
+      font-weight: 900;
+      letter-spacing: 0.05em;
+    }
+
+    b {
+      font-size: 0.85rem;
+      font-weight: 1000;
+    }
+  }
+
+  ul {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    margin: 0;
+    padding: 6px 8px;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    font-weight: 700;
+
+    &.current {
+      font-weight: 1000;
+      color: #c62828;
+    }
+  }
+
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 5px 8px;
+    font-weight: 900;
+    border-top: 2px solid #000;
+  }
+
+  // Lo que cobra ahora mismo (con sus casas, grupo completo...).
+  .rent-now {
+    margin: 0;
+    padding: 4px 8px;
+    font-weight: 900;
+    text-align: center;
+    background-color: #fff176;
+    border-top: 2px solid #000;
+
+    b {
+      color: #c62828;
+    }
+  }
+
+  &.big {
+    width: 260px;
+    height: 360px;
+    font-size: 1rem;
+
+    header b {
+      font-size: 1.35rem;
+    }
+
+    header small {
+      font-size: 0.75rem;
+    }
+
+    .mortgage-stamp {
+      font-size: 1.6rem;
+    }
+  }
+
+  // Hipotecada: en gris y con un sello cruzado.
+  &.mortgaged {
+    position: relative;
+    background-color: #d6d6d6;
+
+    header {
+      background-color: #8a8a8a;
+    }
+  }
+
+  .mortgage-stamp {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 1;
+    padding: 2px 10px;
+    font-size: 0.9rem;
+    font-weight: 1000;
+    color: #c62828;
+    white-space: nowrap;
+    background-color: rgba(255, 255, 255, 0.85);
+    border: 3px solid #c62828;
+    border-radius: 8px;
+    transform: translate(-50%, -50%) rotate(-18deg);
+  }
+}
+
+/* ------------------------------ Mano de cartas ---------------------------- */
+
+.hand {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  z-index: 6;
+  display: flex;
+  justify-content: center;
+  transform: translateX(-50%);
+}
+
+.hand-card {
+  position: relative;
+  margin: 0 -22px;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  // Mas de la mitad escondida bajo la pantalla; al pasar el raton sube entera.
+  transform: translateY(58%) rotate(var(--fan));
+  transform-origin: 50% 120%;
+  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  &:hover {
+    z-index: 2;
+    transform: translateY(-6px) rotate(0deg) scale(1.08);
+  }
+
+  // En deuda: las que se pueden vender o hipotecar asoman mas y brillan.
+  &.raise {
+    transform: translateY(40%) rotate(var(--fan));
+
+    .deed {
+      box-shadow: 0 0 0 4px #ff8a80;
+    }
+
+    &:hover {
+      transform: translateY(-6px) rotate(0deg) scale(1.08);
+    }
+  }
+}
+
+.special-cards {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 6;
+  display: flex;
+  gap: 6px;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+
+.special-card {
+  display: grid;
+  place-items: center;
+  width: 70px;
+  height: 96px;
+  font-size: 1.8rem;
+  background-color: #90caf9;
+  border: 3px solid #000;
+  border-radius: 10px;
+  box-shadow: 0 3px 0 #000;
+  transition: transform 160ms ease;
+
+  small {
+    font-size: 0.6rem;
+    font-weight: 900;
+  }
+
+  &:hover {
+    transform: translateY(-6px) rotate(-3deg);
+  }
+}
+
+/* ------------------------------ Tarjeta en grande ------------------------- */
+
+.zoom-wrap {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  perspective: 900px;
+}
+
+.tilt {
+  position: relative;
+  border-radius: 12px;
+  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transform-style: preserve-3d;
+  transition: transform 120ms ease-out;
+  animation: card-in 350ms cubic-bezier(0.18, 0.88, 0.3, 1.3) both;
+
+  .deed {
+    box-shadow: 0 18px 30px rgba(0, 0, 0, 0.45);
+  }
+}
+
+.glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at var(--glare-x, 50%) var(--glare-y, 30%), rgba(255, 255, 255, 0.45), transparent 55%);
+  border-radius: 10px;
+}
+
+/* ------------------------------- Jugador ---------------------------------- */
+
+.player-card {
+  width: min(560px, 94vw);
+  max-height: 80vh;
+  overflow-y: auto;
+  border-top: 10px solid var(--shirt);
+
+  header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    justify-self: stretch;
+
+    p {
+      margin: 0;
+      font-weight: 800;
+    }
+  }
+}
+
+.player-deeds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+  justify-self: stretch;
+}
+
+.mini-deed {
+  display: grid;
+  gap: 4px;
+  padding: 0 0 6px;
+  overflow: hidden;
+  font: inherit;
+  cursor: pointer;
+  background-color: #fffdf6;
+  border: 3px solid #000;
+  border-radius: 10px;
+
+  b {
+    padding: 6px;
+    font-size: 0.8rem;
+    color: #fff;
+    text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;
+    background-color: var(--deed-color);
+  }
+
+  small {
+    min-height: 1em;
+  }
+}
+
+.mini-deed.mortgaged {
+  background-color: #d6d6d6;
+
+  b {
+    background-color: #8a8a8a;
+  }
+}
+
+.empty {
+  font-weight: 700;
+}
+
+.panel-hint.light {
+  text-align: center;
+}
+
+/* ------------------------------- Negociar --------------------------------- */
+
+.trade-composer,
+.trade-public {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: min(860px, 96vw);
+  max-height: 92vh;
+  padding: 18px;
+  overflow-y: auto;
+  background-color: #fff7ec;
+  border: 4px solid #000;
+  border-radius: 20px;
+  box-shadow: 0 6px 0 #000;
+  animation: card-in 300ms cubic-bezier(0.18, 0.88, 0.3, 1.3) both;
+
+  h2 {
+    margin: 0;
+  }
+
+  .panel-hint {
+    color: #444;
+    text-shadow: none;
+  }
+}
+
+.trade-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+
+  .countdown {
+    padding: 2px 12px;
+    background-color: #fff;
+    border: 2px solid #000;
+    border-radius: 999px;
+  }
+}
+
+.trade-targets {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.trade-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 4px;
+  font: inherit;
+  cursor: pointer;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-left: 8px solid var(--shirt);
+  border-radius: 999px;
+
+  &.selected {
+    background-color: #fff176;
+    box-shadow: 0 3px 0 #000;
+  }
+}
+
+.trade-columns {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: start;
+  gap: 12px;
+  justify-self: stretch;
+}
+
+.trade-arrows {
+  align-self: center;
+  font-size: 2rem;
+  font-weight: 1000;
+}
+
+.trade-side {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-radius: 14px;
+
+  h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+}
+
+.trade-cells {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.trade-cell {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  padding: 0 0 4px;
+  overflow: hidden;
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: center;
+  cursor: pointer;
+  background-color: #fffdf6;
+  border: 3px solid #000;
+  border-radius: 10px;
+  opacity: 0.75;
+  transition: transform 120ms ease;
+
+  b {
+    padding: 4px;
+    color: #fff;
+    text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;
+    background-color: var(--deed-color);
+  }
+
+  &:hover {
+    transform: translateY(-2px);
+  }
+
+  &.selected {
+    opacity: 1;
+    box-shadow: 0 0 0 3px #8ee08e;
+  }
+
+  // Con casas y el grupo sin meter entero: oscurecida.
+  &.locked {
+    opacity: 1;
+    background-color: #6b6b6b;
+
+    b {
+      background-color: #444;
+    }
+
+    small {
+      color: #ddd;
+    }
+  }
+
+  .lock {
+    font-size: 0.65rem;
+    font-weight: 900;
+    color: #fff;
+  }
+}
+
+.trade-money {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 900;
+
+  input {
+    width: 90px;
+    padding: 4px 6px;
+    font: inherit;
+    text-align: right;
+    border: 2px solid #000;
+    border-radius: 8px;
+  }
+
+  small {
+    font-weight: 700;
+    color: #555;
+  }
+
+  .step {
+    width: 30px;
+    height: 30px;
+    font: inherit;
+    font-weight: 1000;
+    cursor: pointer;
+    background-color: #ffd23f;
+    border: 2px solid #000;
+    border-radius: 8px;
+  }
+}
+
+.trade-amount {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 1000;
+}
+
+.trade-public {
+  width: min(720px, 94vw);
+
+  .trade-cell {
+    cursor: default;
+  }
+
+  .countdown {
+    padding: 2px 12px;
+    background-color: #fff;
+    border: 2px solid #000;
+    border-radius: 999px;
+  }
+}
+
+.trade-status {
+  padding: 6px 18px;
+  font-size: 1.4rem;
+  background-color: #ffcdd2;
+  border: 3px solid #000;
+  border-radius: 999px;
+
+  &.ok {
+    background-color: #8ee08e;
+  }
+}
+
+/* -------------------------------- Final ----------------------------------- */
+
+.results {
+  ol {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: 30px auto 1fr auto;
+    align-items: center;
+    gap: 8px;
+    min-width: 280px;
+    padding: 4px 10px;
+    background-color: #fff;
+    border: 2px solid #000;
+    border-radius: 12px;
+
+    &.mine {
+      background-color: #ffe9c7;
+    }
+  }
+
+  .points {
+    font-weight: 900;
+    color: #2e7d32;
+  }
+}
+
+@keyframes pulse {
+  to {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: scale(0.7) rotate(-6deg);
+  }
+}

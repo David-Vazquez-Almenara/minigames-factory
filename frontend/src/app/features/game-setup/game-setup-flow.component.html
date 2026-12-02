@@ -17,9 +17,9 @@
     <div class="avatar-field">
       <app-player-avatar [avatarUrl]="avatarUrl().trim()" [name]="playerName()" [size]="72" />
       <label class="field">
-        <span>Foto de perfil (URL de una imagen)</span>
+        <span>Foto de perfil (opcional, URL de una imagen)</span>
         <input type="url" inputmode="url" maxlength="800" [ngModel]="avatarUrl()"
-          (ngModelChange)="updateAvatarUrl($event)" (keyup.enter)="continueFromName()" placeholder="https://..." />
+          (ngModelChange)="updateAvatarUrl($event)" (keyup.enter)="continueFromName()" placeholder="Vacío: cara al azar" />
       </label>
     </div>
 
@@ -30,13 +30,81 @@
     </div>
     }
 
+    <!-- Tipo de partida: la ruleta de minijuegos de siempre o un juego propio completo. -->
+    @if (step() === 'mode-select') {
+    <div class="mode-select">
+      <h3 class="mode-section-title">Minijuegos</h3>
+      <button class="mode-card minigames-card" type="button" (click)="chooseMode('minigames')">
+        <span class="mode-icon" aria-hidden="true">🎲</span>
+        <span class="mode-text">
+          <strong>Minijuegos</strong>
+          <small>Ruleta de minijuegos cortos: eliges cuáles entran y cuántas rondas.</small>
+        </span>
+      </button>
+
+      <h3 class="mode-section-title">Juegos propios</h3>
+      <button class="mode-card impostor-card" type="button" (click)="chooseMode('impostor')">
+        <img class="mode-image" [src]="impostorImage()" alt="" />
+        <span class="mode-text">
+          <strong>El Impostor</strong>
+          <small>Partida completa de El Impostor: votos anónimos y palabra nueva cada 2 rondas. {{ impostorMinPlayers }}+ jugadores.</small>
+        </span>
+      </button>
+      <button class="mode-card bingo-card" type="button" (click)="chooseMode('bingo')">
+        <span class="mode-icon" aria-hidden="true">🎱</span>
+        <span class="mode-text">
+          <strong>Bingo</strong>
+          <small>Bombo, cartones de 4×4 y bolas multicolor que lanzan un minijuego: quien lo gana elige número.</small>
+        </span>
+      </button>
+      <button class="mode-card monopoly-card" type="button" (click)="chooseMode('monopoly')">
+        <span class="mode-icon" aria-hidden="true">🎩</span>
+        <span class="mode-text">
+          <strong>Monopoly</strong>
+          <small>Monopoly en 3D con calles de Jerez, Sevilla, Barcelona y Madrid. Gana el último que no se arruine. 2 a 8 jugadores.</small>
+        </span>
+      </button>
+    </div>
+
+    <div class="action-row">
+      <button class="danger-button" type="button" (click)="cancel()">Cancelar</button>
+    </div>
+    }
+
+    @if (step() === 'game-settings') {
+    <div class="settings-grid">
+      @if (bingoMode()) {
+      <ng-container *ngTemplateOutlet="bingoSummary" />
+      <ng-container *ngTemplateOutlet="settingsFields" />
+      } @else if (monopolyMode()) {
+      <div class="game-summary monopoly-summary">
+        <span class="summary-icon" aria-hidden="true">🎩</span>
+        <div>
+          <strong>Monopoly</strong>
+          <small>Reglas del Monopoly clásico: compra calles, construye casas y hoteles y arruina al resto. Contiene humor
+            negro. De 2 a 8 jugadores (con más de 4, el tablero crece).</small>
+        </div>
+      </div>
+      } @else {
+      <ng-container *ngTemplateOutlet="impostorFields" />
+      }
+    </div>
+
+    <div class="action-row">
+      <button class="danger-button" type="button" (click)="backToModeSelect()">Atrás</button>
+      <button class="success-button" type="button" [disabled]="!canContinueCreate()" (click)="createRoom()">
+        {{ loading() ? 'Creando...' : 'Continuar' }}
+      </button>
+    </div>
+    }
+
     @if (step() === 'create-settings') {
     <div class="settings-grid">
       <ng-container *ngTemplateOutlet="settingsFields" />
     </div>
 
     <div class="action-row">
-      <button class="danger-button" type="button" (click)="cancel()">Cancelar</button>
+      <button class="danger-button" type="button" (click)="backToModeSelect()">Atrás</button>
       <button class="success-button" type="button" [disabled]="!canContinueCreate()" (click)="createRoom()">
         {{ loading() ? 'Creando...' : 'Continuar' }}
       </button>
@@ -65,7 +133,16 @@
     <div class="lobby-summary">
       <span>Codigo de sala</span>
       <strong>{{ lobby()?.code }}</strong>
-      <p>Jugadores en lobby: {{ lobby()?.players?.length || 0 }} · {{ lobby()?.settings?.rounds }} rondas</p>
+      <p>
+        @if (lobby()?.settings?.mode === 'impostor') {<b>El Impostor</b> · }
+        @if (lobby()?.settings?.mode === 'bingo') {
+        <b>Bingo</b> · Jugadores en lobby: {{ lobby()?.players?.length || 0 }}
+        } @else if (lobby()?.settings?.mode === 'monopoly') {
+        <b>Monopoly</b> · Jugadores en lobby: {{ lobby()?.players?.length || 0 }}/8
+        } @else {
+        Jugadores en lobby: {{ lobby()?.players?.length || 0 }} · {{ lobby()?.settings?.rounds }} rondas
+        }
+      </p>
       @if (isHost()) {
       <small>Eres el host</small>
       }
@@ -89,6 +166,12 @@
       </span>
       }
     </div>
+
+    @if (impostorMissingPlayers()) {
+    <p class="lobby-hint">
+      El Impostor necesita al menos {{ impostorMinPlayers }} jugadores (faltan {{ impostorMissingPlayers() }}).
+    </p>
+    }
 
     @if (lockedMinigames().length) {
     <p class="lobby-hint">
@@ -139,7 +222,13 @@
         <h3 id="lobby-settings-title">Configuracion del lobby</h3>
 
         @if (isHost()) {
+        @if (impostorMode()) {
+        <ng-container *ngTemplateOutlet="impostorFields" />
+        } @else if (monopolyMode()) {
+        <p>Juego propio: <b>Monopoly</b>. No tiene opciones.</p>
+        } @else {
         <ng-container *ngTemplateOutlet="settingsFields" />
+        }
         <div class="action-row">
           <button class="danger-button" type="button" (click)="closeLobbySettings()">Cerrar</button>
           <button class="success-button" type="button" [disabled]="loading() || !canContinueCreate()"
@@ -148,7 +237,17 @@
           </button>
         </div>
         } @else {
+        @if (lobby()?.settings?.mode === 'monopoly') {
+        <p>Juego propio: <b>Monopoly</b> (de 2 a 8 jugadores).</p>
+        } @else if (lobby()?.settings?.mode !== 'bingo') {
         <p>Rondas: {{ lobby()?.settings?.rounds }}</p>
+        } @else {
+        <p>Juego propio: <b>Bingo</b>. Minijuegos de la bola multicolor:</p>
+        }
+        @if (lobby()?.settings?.mode === 'monopoly') {
+        } @else if (lobby()?.settings?.mode === 'impostor') {
+        <p>Juego propio: <b>El Impostor</b> (votos anónimos y palabra nueva cada 2 rondas).</p>
+        } @else {
         @if (lobby()?.settings?.skipDescriptions) {
         <p>Sin descripciones de los minijuegos.</p>
         }
@@ -158,6 +257,7 @@
           <span class="chip">{{ minigameTitle(minigameId) }}</span>
           }
         </div>
+        }
         <div class="action-row single">
           <button class="readonly-close-button" type="button" (click)="closeLobbySettings()">Cerrar</button>
         </div>
@@ -168,7 +268,17 @@
   </section>
 </div>
 
-<ng-template #settingsFields>
+<!-- Opciones del juego propio El Impostor: solo cuantas partidas (rondas) se juegan. -->
+<ng-template #impostorFields>
+  <div class="game-summary">
+    <img [src]="impostorImage()" alt="" />
+    <div>
+      <strong>El Impostor</strong>
+      <small>Cada ronda es una partida entera con un impostor nuevo. Los votos son anónimos y la palabra cambia
+        cada 2 rondas de palabras (el impostor sigue siendo el mismo).</small>
+    </div>
+  </div>
+
   <label class="field compact">
     <span>Número de rondas</span>
     <select [ngModel]="settings().rounds" (ngModelChange)="updateRounds($event)">
@@ -177,6 +287,31 @@
       }
     </select>
   </label>
+</ng-template>
+
+<!-- Bingo: que es, antes de elegir los minijuegos de la bola multicolor. -->
+<ng-template #bingoSummary>
+  <div class="game-summary bingo-summary">
+    <span class="summary-icon" aria-hidden="true">🎱</span>
+    <div>
+      <strong>Bingo</strong>
+      <small>Cartones de 4×4 con números del 1 al 40. Puntos por cada línea y premio por cantar bingo. La bola multicolor
+        lanza uno de estos minijuegos: quien lo gana tacha el número que quiera.</small>
+    </div>
+  </div>
+</ng-template>
+
+<ng-template #settingsFields>
+  @if (!bingoMode()) {
+  <label class="field compact">
+    <span>Número de rondas</span>
+    <select [ngModel]="settings().rounds" (ngModelChange)="updateRounds($event)">
+      @for (round of roundOptions; track round) {
+      <option [ngValue]="round">{{ round }}</option>
+      }
+    </select>
+  </label>
+  }
 
   <!-- Para quien ya se sabe los minijuegos: sin explicaciones, solo el nombre un momento y a jugar. -->
   <label class="toggle-row compact minigame-option skip-descriptions" [style.--option-accent]="'#e6e0ff'">

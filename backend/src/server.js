@@ -37,6 +37,7 @@ const allowedOrigins = CLIENT_ORIGIN.split(',')
   .filter(Boolean);
 
 const IMPOSTOR_WORDS = require('./data/impostor-words.json').entries;
+const ESP = require('./data/espanolada');
 const WHO_QUESTIONS = require('./data/who-questions.json').questions;
 const QUIZ_QUESTIONS = require('./data/quiz-questions.json').questions;
 
@@ -69,6 +70,17 @@ const IMPOSTOR_MAX_ROUNDS = 5;
 const IMPOSTOR_VOTE_MS = 90000;
 // Cubre en el cliente la revelacion de votos (3,2 s) y la animacion de "nadie fue expulsado" (7 s).
 const IMPOSTOR_NO_EJECTION_MS = 10500;
+// Puntos de cada inocente si descubren al impostor en la primera ronda de palabras (-5 por ronda extra, minimo 5).
+const IMPOSTOR_INNOCENT_POINTS = 20;
+const IMPOSTOR_INNOCENT_MIN_POINTS = 5;
+// Tipos de partida: la ruleta de minijuegos o un juego propio completo (de momento, El Impostor).
+const GAME_MODES = ['minigames', 'impostor', 'bingo', 'monopoly'];
+// La Españolada (modo 'monopoly') admite como mucho 8 jugadores.
+const ESP_MAX_PLAYERS = 8;
+// Juego propio: rondas de palabras seguidas con la misma palabra antes de cambiarla.
+const IMPOSTOR_ROUNDS_PER_WORD = 2;
+const IMPOSTOR_GAME_DESCRIPTION =
+  'Todos conocen la palabra secreta menos uno. Por turnos, decid en voz alta algo relacionado y votad para expulsar al impostor. Los votos son anónimos y la palabra cambia cada 2 rondas (el impostor sigue siendo el mismo).';
 const TEN_BUT_SPIN_MS = 5200;
 const TEN_BUT_REVEAL_MS = 2600;
 const TEN_BUT_ANSWER_MS = 75000;
@@ -477,6 +489,7 @@ function normalizeRoomSettings(settings = {}) {
     : [...MINIGAME_IDS];
 
   return {
+    mode: GAME_MODES.includes(settings.mode) ? settings.mode : 'minigames',
     rounds,
     enabledMinigames: enabledMinigames.length ? enabledMinigames : [...MINIGAME_IDS],
     // Sin explicaciones: tras el titulo del minijuego se empieza a jugar directamente.
@@ -509,6 +522,10 @@ function isHostRequest(room, payload) {
   const hostPlayer = room.players.get(hostId);
   return !hostPlayer || isAuthorizedPlayer(hostPlayer, payload);
 }
+
+// Caras por defecto para quien no pone foto (las del crupier, en el frontend: public/assets/dealer).
+const DEFAULT_FACE_PREFIX = 'assets/dealer/';
+const DEFAULT_FACES = ['cara-normal.png', 'cara-rara-1.png', 'cara-rara-2.png', 'cara-rara-3.png'].map((file) => DEFAULT_FACE_PREFIX + file);
 
 // Imagen de perfil elegida por el jugador: solo URLs http(s) y de longitud razonable.
 function sanitizeAvatarUrl(value) {
@@ -600,6 +617,44 @@ function resumeRoomTimers(room, shiftMs) {
 }
 
 function shiftMatchDeadlines(room, shiftMs) {
+  const bingo = room.match?.bingo;
+
+  // Bingo: los plazos de la eleccion, de la bola en curso y de la eleccion de numero.
+  if (bingo && shiftMs && room.match.phase === 'bingo') {
+    for (const key of ['choiceEndsAt', 'pickEndsAt']) {
+      if (bingo[key]) {
+        bingo[key] += shiftMs;
+      }
+    }
+
+    if (bingo.draw) {
+      bingo.draw.startsAt += shiftMs;
+      bingo.draw.revealAt += shiftMs;
+      bingo.draw.markUntil += shiftMs;
+    }
+  }
+
+  // Españolada: plazo del turno, dados y movimiento en curso.
+  const espTurn = room.match?.espanolada?.turn;
+
+  if (espTurn && shiftMs) {
+    for (const key of ['deadline', 'rolledAt']) {
+      if (espTurn[key]) {
+        espTurn[key] += shiftMs;
+      }
+    }
+
+    if (espTurn.move) {
+      espTurn.move.startsAt += shiftMs;
+    }
+
+    const espTrade = room.match.espanolada.trade;
+
+    if (espTrade?.deadline) {
+      espTrade.deadline += shiftMs;
+    }
+  }
+
   const specialRound = room.match?.specialRound;
 
   if (!specialRound || !shiftMs) {
@@ -717,6 +772,9 @@ function toMatchState(room) {
   return {
     lobbyId: room.code,
     phase: room.match.phase,
+    mode: room.match.mode || 'minigames',
+    // Nombre, color y foto de cada jugador tambien aqui: si a una pantalla no le llego el lobby, no se queda sin ellos.
+    players: toLobby(room).players,
     roundNumber: room.match.roundNumber,
     totalRounds: room.match.totalRounds,
     totalPlayers: getActivePlayers(room).length,
@@ -728,6 +786,8 @@ function toMatchState(room) {
     scoreboardRequest: room.match.scoreboardRequest || null,
     finalStandings: room.match.finalStandings || null,
     specialRound: toPublicSpecialRound(room.match.specialRound),
+    bingo: toPublicBingo(room.match.bingo),
+    espanolada: toPublicEspanolada(room.match.espanolada),
     serverTime: Date.now(),
   };
 }
@@ -838,6 +898,10 @@ function toPublicImpostor(impostor) {
 
   return {
     stage: impostor.stage,
+    // Juego propio: votos anonimos y palabra nueva en cada ronda de palabras.
+    fullGame: impostor.fullGame,
+    // Esta ronda de palabras estrena palabra (se anuncia en pantalla).
+    wordChanged: Boolean(impostor.wordChanged),
     wordRound: impostor.wordRound,
     maxRounds: IMPOSTOR_MAX_ROUNDS,
     blankVoteAllowed: impostor.wordRound < IMPOSTOR_MAX_ROUNDS,
@@ -1077,7 +1141,9 @@ function startSpecialRound(room, minigameId) {
     return;
   }
 
-  const minigame = MINIGAMES.find((entry) => entry.id === minigameId) || MINIGAMES[0];
+  const catalogEntry = MINIGAMES.find((entry) => entry.id === minigameId) || MINIGAMES[0];
+  // El juego propio de El Impostor tiene sus propias reglas (votos anonimos, palabra nueva) y asi se explican.
+  const minigame = room.match.mode === 'impostor' ? { ...catalogEntry, description: IMPOSTOR_GAME_DESCRIPTION } : catalogEntry;
   const participantIds = getActivePlayers(room).map((player) => player.id);
   const startedAt = Date.now();
   // Si el minijuego ya se jugo en esta partida, la explicacion dura lo minimo: ya la conocen.
@@ -1229,6 +1295,12 @@ function enterMinigameScoreboard(room) {
     return;
   }
 
+  // Minijuego de la bola multicolor: sin marcador, el ganador vuelve al bingo a elegir numero.
+  if (room.match.mode === 'bingo') {
+    finishBingoMinigame(room);
+    return;
+  }
+
   clearAllRoomTimers(room);
   room.match.phase = 'scoreboard';
   room.match.scoreboard = null;
@@ -1249,11 +1321,49 @@ function advanceToNextRound(room) {
     return;
   }
 
-  if (room.match.roundNumber >= room.match.totalRounds) {
+  // Bingo: al marcador solo se llega al final (tras cantar bingo).
+  if (room.match.mode === 'bingo' || room.match.mode === 'monopoly' || room.match.roundNumber >= room.match.totalRounds) {
     finishMatch(room);
   } else {
-    startRoulette(room);
+    startNextRound(room);
   }
+}
+
+/** Siguiente ronda: la ruleta de minijuegos o, en un juego propio, directamente su partida (sin ruleta). */
+function startNextRound(room) {
+  if (!room.match) {
+    return;
+  }
+
+  // Españolada (Monopoly): una sola partida hasta que solo quede uno.
+  if (room.match.mode === 'monopoly') {
+    if (!room.match.espanolada) {
+      setupEspanolada(room);
+    }
+
+    return;
+  }
+
+  // Bingo: la partida es el bingo; la ruleta solo sale con la bola multicolor.
+  if (room.match.mode === 'bingo') {
+    if (room.match.bingo) {
+      resumeBingo(room);
+    } else {
+      setupBingo(room);
+    }
+
+    return;
+  }
+
+  if (room.match.mode !== 'impostor') {
+    startRoulette(room);
+    return;
+  }
+
+  room.match.roundNumber += 1;
+  room.match.scoreboard = null;
+  room.match.scoreboardRequest = null;
+  startSpecialRound(room, 'impostor');
 }
 
 /** El resto de la sala sin el host (ya esta en el lobby y no debe recibir el aviso dos veces). */
@@ -1383,15 +1493,1411 @@ function startPaintScoreboardPhase(room) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Bingo (juego propio)                                                */
+/* ------------------------------------------------------------------ */
+// Cada jugador elige uno de 4 cartones de 4x4 (numeros del 1 al 40 sin repetir, al azar). Cada bola la decide aqui
+// el servidor al empezar la ronda: un numero que no haya salido o, con un 20%, la bola multicolor, que lanza la
+// ruleta de minijuegos; quien lo gane elige el numero que quiera de su carton. Los clientes solo animan el bombo
+// hasta esa bola. Tachar es a mano; a los 7 s se tacha solo. Puntos: 3 por linea (filas, columnas y diagonales) y
+// 15 mas por cantar bingo (carton lleno). Se acaba en el primer bingo.
+
+const BINGO_MAX_NUMBER = 40;
+const BINGO_SIZE = 4;
+const BINGO_OPTIONS = 4;
+const BINGO_CHOICE_MS = 30000;
+// Bombo girando, bola por el tobogan y bola levantandose en la base (el numero se ve en revealAt).
+const BINGO_REVEAL_MS = 5600;
+const BINGO_LEAD_MS = 1200;
+const BINGO_MARK_MS = 7000;
+// Despues de tachar (o de una bola que no tiene nadie), un momento antes de la siguiente.
+const BINGO_NEXT_MS = 1600;
+const BINGO_NOBODY_MS = 2600;
+// Tras la bola multicolor, un momento antes de la ruleta.
+const BINGO_MINIGAME_LEAD_MS = 3200;
+const BINGO_PICK_MS = 20000;
+const BINGO_FINISH_MS = 7000;
+const BINGO_MINIGAME_CHANCE = 0.2;
+const BINGO_BALLS_IN_DRUM = 10;
+const BINGO_LINE_POINTS = 3;
+const BINGO_WIN_POINTS = 15;
+
+/** Lineas completas: 4 filas, 4 columnas y 2 diagonales. */
+function bingoLines(marked) {
+  const at = (row, column) => marked[row * BINGO_SIZE + column];
+  const range = [...Array(BINGO_SIZE).keys()];
+  let lines = 0;
+
+  for (const index of range) {
+    lines += range.every((column) => at(index, column)) ? 1 : 0;
+    lines += range.every((row) => at(row, index)) ? 1 : 0;
+  }
+
+  lines += range.every((index) => at(index, index)) ? 1 : 0;
+  lines += range.every((index) => at(index, BINGO_SIZE - 1 - index)) ? 1 : 0;
+  return lines;
+}
+
+function bingoCard() {
+  return shuffle([...Array(BINGO_MAX_NUMBER).keys()].map((index) => index + 1)).slice(0, BINGO_SIZE * BINGO_SIZE);
+}
+
+function setupBingo(room) {
+  const ids = getActivePlayers(room).map((player) => player.id);
+
+  room.match.phase = 'bingo';
+  room.match.roulette = null;
+  room.match.specialRound = null;
+  room.match.bingo = {
+    stage: 'choosing',
+    players: new Map(
+      ids.map((playerId) => [
+        playerId,
+        {
+          options: Array.from({ length: BINGO_OPTIONS }, bingoCard),
+          card: null,
+          marked: Array(BINGO_SIZE * BINGO_SIZE).fill(false),
+          lines: 0,
+          picks: 0,
+          bingo: false,
+        },
+      ]),
+    ),
+    drawn: [],
+    drawSeq: 0,
+    draw: null,
+    choiceEndsAt: Date.now() + BINGO_CHOICE_MS,
+    pickEndsAt: null,
+    lastMinigame: null,
+    winnerIds: [],
+    results: null,
+  };
+
+  setRoomTimer(room, 'bingo', room.match.bingo.choiceEndsAt, () => startBingoDrawing(room));
+  emitMatchState(room);
+}
+
+function toPublicBingo(bingo) {
+  if (!bingo) {
+    return null;
+  }
+
+  return {
+    stage: bingo.stage,
+    players: [...bingo.players.entries()].map(([playerId, player]) => ({
+      playerId,
+      options: bingo.stage === 'choosing' ? player.options : null,
+      card: player.card,
+      marked: player.marked,
+      lines: player.lines,
+      picks: player.picks,
+      bingo: player.bingo,
+    })),
+    drawn: bingo.drawn,
+    draw: bingo.draw,
+    choiceEndsAt: bingo.choiceEndsAt,
+    pickEndsAt: bingo.pickEndsAt,
+    lastMinigame: bingo.lastMinigame,
+    winnerIds: bingo.winnerIds,
+    results: bingo.results,
+    linePoints: BINGO_LINE_POINTS,
+    winPoints: BINGO_WIN_POINTS,
+    markMs: BINGO_MARK_MS,
+  };
+}
+
+/** Eleccion de carton terminada (todos han elegido o se acabo el tiempo): a quien no eligio le toca el primero. */
+function startBingoDrawing(room) {
+  const bingo = room.match?.bingo;
+
+  if (!bingo || bingo.stage !== 'choosing') {
+    return;
+  }
+
+  for (const player of bingo.players.values()) {
+    player.card = player.card || player.options[0];
+  }
+
+  bingo.choiceEndsAt = null;
+  scheduleBingoDraw(room, Date.now() + BINGO_LEAD_MS);
+  emitMatchState(room);
+}
+
+/** Prepara la siguiente bola: se decide ya cual sale (y que bolas se ven en el bombo). */
+function scheduleBingoDraw(room, startsAt) {
+  const bingo = room.match.bingo;
+  const remaining = [...Array(BINGO_MAX_NUMBER).keys()].map((index) => index + 1).filter((number) => !bingo.drawn.includes(number));
+  const minigameAvailable = getAvailableMinigames(room).length > 0;
+  const minigame = minigameAvailable && (Math.random() < BINGO_MINIGAME_CHANCE || !remaining.length);
+
+  if (!minigame && !remaining.length) {
+    finishBingo(room);
+    return;
+  }
+
+  const number = minigame ? null : randomItem(remaining);
+  // En el bombo: la bola que va a salir, otras que aun no han salido y siempre una multicolor.
+  const decoys = shuffle(remaining.filter((value) => value !== number)).slice(0, BINGO_BALLS_IN_DRUM - (number ? 2 : 1));
+  bingo.drawSeq += 1;
+  bingo.stage = 'drawing';
+  bingo.draw = {
+    seq: bingo.drawSeq,
+    kind: minigame ? 'minigame' : 'number',
+    number,
+    balls: shuffle([...(number ? [number] : []), ...decoys, 'multi']),
+    startsAt,
+    revealAt: startsAt + BINGO_REVEAL_MS,
+    markUntil: startsAt + BINGO_REVEAL_MS + BINGO_MARK_MS,
+  };
+
+  if (minigame) {
+    setRoomTimer(room, 'bingo', bingo.draw.revealAt + BINGO_MINIGAME_LEAD_MS, () => startBingoMinigame(room));
+    return;
+  }
+
+  bingo.drawn.push(number);
+  const holders = [...bingo.players.values()].filter((player) => player.card.includes(number));
+  // Nadie lo tiene: se pasa enseguida a la siguiente. Si no, a los 7 s se tacha solo.
+  setRoomTimer(room, 'bingo', holders.length ? bingo.draw.markUntil : bingo.draw.revealAt + BINGO_NOBODY_MS, () => closeBingoDraw(room));
+}
+
+/** Fin del plazo para tachar: se tacha solo a quien le faltaba y se sigue (o se acaba si hay bingo). */
+function closeBingoDraw(room) {
+  const bingo = room.match?.bingo;
+
+  if (!bingo || bingo.stage !== 'drawing' || bingo.draw?.kind !== 'number') {
+    return;
+  }
+
+  for (const player of bingo.players.values()) {
+    const index = player.card.indexOf(bingo.draw.number);
+
+    if (index >= 0) {
+      markBingoCell(player, index);
+    }
+  }
+
+  continueBingo(room, Date.now() + BINGO_NEXT_MS);
+}
+
+function markBingoCell(player, index) {
+  player.marked[index] = true;
+  player.lines = bingoLines(player.marked);
+  player.bingo = player.marked.every(Boolean);
+}
+
+/** Tras una bola o una eleccion: si alguien ha cantado bingo se acaba; si no, siguiente bola. */
+function continueBingo(room, nextAt) {
+  const bingo = room.match.bingo;
+
+  if ([...bingo.players.values()].some((player) => player.bingo)) {
+    finishBingo(room);
+    return;
+  }
+
+  scheduleBingoDraw(room, nextAt);
+  emitMatchState(room);
+}
+
+/** Si ya ha tachado todo el que tenia el numero, no hace falta esperar a los 7 s. */
+function maybeCloseBingoDraw(room) {
+  const bingo = room.match?.bingo;
+  const draw = bingo?.draw;
+
+  if (!bingo || bingo.stage !== 'drawing' || draw?.kind !== 'number') {
+    return;
+  }
+
+  const pending = [...bingo.players.values()].some((player) => {
+    const index = player.card.indexOf(draw.number);
+    return index >= 0 && !player.marked[index];
+  });
+
+  if (!pending) {
+    clearRoomTimer(room, 'bingo');
+    continueBingo(room, Math.max(Date.now(), draw.revealAt) + BINGO_NEXT_MS);
+  }
+}
+
+/** Bola multicolor: ruleta y minijuego normales (sin marcador al acabar). */
+function startBingoMinigame(room) {
+  const bingo = room.match?.bingo;
+
+  if (!bingo || bingo.draw?.kind !== 'minigame') {
+    return;
+  }
+
+  // Si entre la bola y la ruleta se ha ido gente y ya no queda ningun minijuego para los que hay, no se juega
+  // (startRoulette sin opciones terminaria la partida entera): se sigue con la siguiente bola.
+  if (!getAvailableMinigames(room).length) {
+    continueBingo(room, Date.now() + BINGO_LEAD_MS);
+    return;
+  }
+
+  bingo.stage = 'minigame';
+  startRoulette(room);
+}
+
+/** Resultado del minijuego: los primeros (empatados incluidos) eligen un numero de su carton. */
+function finishBingoMinigame(room) {
+  const bingo = room.match.bingo;
+  const specialRound = room.match.specialRound;
+  const results = specialRound?.results || [];
+  const top = Math.max(0, ...results.map((row) => Number(row.points) || 0));
+  const winnerIds = top > 0 ? results.filter((row) => Number(row.points) === top && bingo.players.has(row.playerId)).map((row) => row.playerId) : [];
+
+  clearAllRoomTimers(room);
+  bingo.lastMinigame = { title: specialRound?.title || 'Minijuego', winnerIds };
+
+  for (const playerId of winnerIds) {
+    const player = bingo.players.get(playerId);
+
+    if (player.marked.some((marked) => !marked)) {
+      player.picks += 1;
+    }
+  }
+
+  room.match.phase = 'bingo';
+  room.match.specialRound = null;
+  room.match.roulette = null;
+  room.match.scoreboard = null;
+  room.match.scoreboardRequest = null;
+  resumeBingo(room);
+}
+
+/** Vuelta al bingo tras el minijuego: primero eligen numero los ganadores (si hay) y despues, siguiente bola. */
+function resumeBingo(room) {
+  const bingo = room.match.bingo;
+  room.match.phase = 'bingo';
+  bingo.draw = null;
+
+  if ([...bingo.players.values()].some((player) => player.picks > 0)) {
+    bingo.stage = 'picking';
+    bingo.pickEndsAt = Date.now() + BINGO_PICK_MS;
+    setRoomTimer(room, 'bingo', bingo.pickEndsAt, () => closeBingoPicks(room));
+    emitMatchState(room);
+    return;
+  }
+
+  continueBingo(room, Date.now() + BINGO_LEAD_MS);
+}
+
+/** Fin del tiempo para elegir: a quien no eligio se le tacha una casilla al azar. */
+function closeBingoPicks(room) {
+  const bingo = room.match?.bingo;
+
+  if (!bingo || bingo.stage !== 'picking') {
+    return;
+  }
+
+  for (const player of bingo.players.values()) {
+    while (player.picks > 0) {
+      const free = player.marked.map((marked, index) => (marked ? -1 : index)).filter((index) => index >= 0);
+
+      if (free.length) {
+        markBingoCell(player, randomItem(free));
+      }
+
+      player.picks = free.length ? player.picks - 1 : 0;
+    }
+  }
+
+  bingo.pickEndsAt = null;
+  continueBingo(room, Date.now() + BINGO_LEAD_MS);
+}
+
+function finishBingo(room) {
+  const bingo = room.match.bingo;
+  clearRoomTimer(room, 'bingo');
+  bingo.stage = 'finished';
+  bingo.winnerIds = [...bingo.players.entries()].filter(([, player]) => player.bingo).map(([playerId]) => playerId);
+  bingo.results = [...bingo.players.entries()].map(([playerId, player]) => ({
+    playerId,
+    playerName: room.players.get(playerId)?.name || '',
+    lines: player.lines,
+    bingo: player.bingo,
+    points: player.lines * BINGO_LINE_POINTS + (player.bingo ? BINGO_WIN_POINTS : 0),
+  }));
+  setRoomTimer(room, 'bingo', Date.now() + BINGO_FINISH_MS, () => enterBingoScoreboard(room));
+  emitMatchState(room);
+}
+
+/** Marcador final con los puntos del bingo (lineas y bingo); despues, el podio. */
+function enterBingoScoreboard(room) {
+  enterOwnGameScoreboard(room, room.match?.bingo?.results);
+}
+
+/** Marcador final de un juego propio (bingo, Españolada) con sus puntos; despues, el podio. */
+function enterOwnGameScoreboard(room, results) {
+  if (!room.match || !results || room.match.phase === 'scoreboard') {
+    return;
+  }
+
+  clearAllRoomTimers(room);
+  room.match.phase = 'scoreboard';
+  room.match.roundNumber = room.match.totalRounds;
+  room.match.scoreboard = null;
+  room.match.scoreboardRequest = {
+    lobbyId: room.code,
+    roundNumber: room.match.roundNumber,
+    source: 'minigame',
+    results: results.map((row) => ({
+      playerId: row.playerId,
+      playerName: row.playerName,
+      points: row.points,
+      correctCount: 0,
+      answeredCount: 0,
+      finishedAt: null,
+      submitted: true,
+    })),
+    previousScores: [],
+  };
+
+  io.to(room.code).emit('match:scoreboard-calculate', room.match.scoreboardRequest);
+  emitMatchState(room);
+}
+
+/* ------------------------------------------------------------------ */
+/* Españolada (el Monopoly; juego propio)                              */
+/* ------------------------------------------------------------------ */
+// Reglas del Monopoly clasico (sin subastas) con hipotecas y tratos. El tablero tiene 9 casillas por lado
+// (11 con 5-6 jugadores y 13 con 7-8); la del centro de cada lado es el edificio emblematico de su ciudad y hace de
+// estacion. Las posiciones, colores y precios son fijos; los edificios de cada ciudad se reparten al azar en su lado.
+// Todo lo decide el servidor; los clientes animan dados, movimientos y construcciones con los tiempos que se mandan.
+// Las casas solo se construyen al caer en una calle propia con el grupo completo. Antes de tirar se puede negociar,
+// vender casas e hipotecar. Si no llega el dinero para pagar, hay 30 s para vender o hipotecar. Gana el ultimo que
+// no esta en bancarrota.
+
+// Tiempo para decidir antes de tirar (negociar, vender, hipotecar o tirar); al acabar, tira solo.
+const ESP_ROLL_MS = 25000;
+// La camara se queda en el que compra o construye mientras sale el edificio.
+const ESP_BUILT_MS = 2600;
+const ESP_HOUSE_MS = 15000;
+const ESP_TRADE_MS = 20000;
+const ESP_TRADE_SHOW_MS = 2600;
+const ESP_DEBT_MS = 30000;
+// Dados por el aire (ruedan ~2,3 s), resultado y suma antes de empezar a andar.
+const ESP_DICE_MS = 3900;
+// Tiempo por casilla: andando (1-5), corriendo (6-8) y corriendo rapido (9 o mas).
+const ESP_STEP_MS = { walk: 430, run: 300, sprint: 220, back: 430, jail: 1400 };
+const ESP_BUY_MS = 15000;
+// Carta de Suerte o Caja B en pantalla: 10 s o hasta que el del turno pulse "Cerrar" (se cierra a todos).
+const ESP_CARD_MS = 10000;
+const ESP_PAUSE_MS = 1300;
+const ESP_FINISH_MS = 8000;
+
+/** Casillas por lado segun jugadores (siempre impar: el emblematico en el centro). */
+function espSideLength(count) {
+  return count >= 7 ? 13 : count >= 5 ? 11 : 9;
+}
+
+/** Tablero de la partida: plantilla fija ampliada a su tamano y edificios de cada ciudad al azar. */
+function espBuildBoard(sideLength) {
+  const extra = (sideLength - 9) / 2;
+  const cells = [];
+  const groupCounters = {};
+  const corners = ['go', 'jail', 'parking', 'goToJail'];
+
+  ESP.SIDES.forEach((side, sideIndex) => {
+    const special = ESP.SPECIAL[corners[sideIndex]];
+    cells.push({ kind: corners[sideIndex], side: sideIndex, name: special.name, subtitle: special.subtitle });
+    const buildings = shuffle(ESP.BUILDINGS[side.city]);
+    // Cada mitad crece con calles de su grupo de color (despues de la ultima calle de esa mitad).
+    const halves = [side.left, side.right].map((half) => {
+      const cellsOfHalf = [...half];
+
+      for (let step = 0; step < extra; step += 1) {
+        cellsOfHalf.splice(cellsOfHalf.lastIndexOf('p') + 1, 0, 'p');
+      }
+
+      return cellsOfHalf;
+    });
+    const emblem = ESP.EMBLEMS[side.city];
+    const sequence = [...halves[0].map((kind) => ({ kind, half: 0 })), { kind: 'emblem' }, ...halves[1].map((kind) => ({ kind, half: 1 }))];
+
+    for (const entry of sequence) {
+      const base = { side: sideIndex, city: side.city };
+
+      if (entry.kind === 'p') {
+        const groupId = side.groups[entry.half];
+        const group = ESP.GROUPS[groupId];
+        const order = (groupCounters[groupId] = (groupCounters[groupId] || 0) + 1) - 1;
+        const building = buildings.pop();
+        cells.push({
+          ...base,
+          kind: 'property',
+          group: groupId,
+          color: group.color,
+          price: group.prices[Math.min(order, group.prices.length - 1)],
+          rents: group.rents[Math.min(order, group.rents.length - 1)],
+          houseCost: group.houseCost,
+          buildingId: building.id,
+          name: building.name,
+          model: building.model,
+          image: `assets/espanolada/${side.city}/${building.id}.jpg`,
+        });
+      } else if (entry.kind === 'emblem') {
+        cells.push({
+          ...base,
+          kind: 'station',
+          price: ESP.STATION_PRICE,
+          buildingId: emblem.id,
+          name: emblem.name,
+          model: emblem.model,
+          image: `assets/espanolada/${side.city}/${emblem.id}.jpg`,
+        });
+      } else if (entry.kind === 'electric' || entry.kind === 'water') {
+        const special = ESP.SPECIAL[entry.kind];
+        cells.push({ ...base, kind: 'utility', utility: entry.kind, price: ESP.UTILITY_PRICE, name: special.name, subtitle: special.subtitle, model: entry.kind === 'electric' ? 'electrica' : 'depuradora' });
+      } else {
+        const special = ESP.SPECIAL[entry.kind];
+        cells.push({ ...base, kind: entry.kind, name: special.name, subtitle: special.subtitle, amount: special.amount || 0 });
+      }
+    }
+  });
+
+  return cells.map((cell, index) => ({ ...cell, index, ownerId: null, houses: 0, mortgaged: false }));
+}
+
+function setupEspanolada(room) {
+  const ids = shuffle(getActivePlayers(room).map((player) => player.id));
+  const sideLength = espSideLength(ids.length);
+
+  room.match.phase = 'espanolada';
+  room.match.roulette = null;
+  room.match.specialRound = null;
+  room.match.espanolada = {
+    sideLength,
+    cells: espBuildBoard(sideLength),
+    order: ids,
+    players: new Map(ids.map((playerId) => [playerId, { money: ESP.START_MONEY, position: 0, inJail: false, jailTurns: 0, jailCards: 0, bankrupt: false }])),
+    decks: { chance: shuffle([...ESP.CHANCE.keys()]), community: shuffle([...ESP.COMMUNITY.keys()]) },
+    turn: null,
+    turnSeq: 0,
+    moveSeq: 0,
+    rollSeq: 0,
+    cardSeq: 0,
+    trade: null,
+    tradeSeq: 0,
+    log: [],
+    logSeq: 0,
+    bankruptIds: [],
+    winnerId: null,
+    results: null,
+  };
+
+  espLog(room, '¡Empieza la Españolada! Que gane el más corrupto.');
+  espStartTurn(room, ids[0]);
+}
+
+function toPublicEspanolada(game) {
+  if (!game) {
+    return null;
+  }
+
+  return {
+    sideLength: game.sideLength,
+    cells: game.cells,
+    order: game.order,
+    players: game.order.map((playerId) => ({ playerId, ...game.players.get(playerId) })),
+    turn: game.turn,
+    trade: game.trade,
+    log: game.log,
+    winnerId: game.winnerId,
+    results: game.results,
+    goSalary: ESP.GO_SALARY,
+    jailFine: ESP.JAIL_FINE,
+    stationRents: ESP.STATION_RENTS,
+  };
+}
+
+function espLog(room, text) {
+  const game = room.match.espanolada;
+  game.logSeq += 1;
+  game.log = [...game.log, { seq: game.logSeq, text, at: Date.now() }].slice(-12);
+}
+
+function espName(room, playerId) {
+  return room.players.get(playerId)?.name || 'Alguien';
+}
+
+function espJailIndex(game) {
+  return game.sideLength + 1;
+}
+
+function espStartTurn(room, playerId, doubles = 0) {
+  const game = room.match.espanolada;
+  game.turnSeq += 1;
+  game.turn = {
+    seq: game.turnSeq,
+    playerId,
+    stage: 'roll',
+    deadline: Date.now() + ESP_ROLL_MS,
+    dice: null,
+    rolledAt: null,
+    rollSeq: game.turn?.playerId === playerId ? game.turn.rollSeq : 0,
+    doubles,
+    move: game.turn?.move || null,
+    offer: null,
+    card: null,
+    rentFlag: null,
+    debt: null,
+    negotiating: false,
+  };
+  setRoomTimer(room, 'espanolada', game.turn.deadline, () => espRoll(room));
+  emitMatchState(room);
+}
+
+/** Vuelve a dar los 25 s para decidir antes de tirar (al abrir o cerrar la negociacion). */
+function espResetRollTimer(room) {
+  const turn = room.match.espanolada.turn;
+  turn.deadline = Date.now() + ESP_ROLL_MS;
+  setRoomTimer(room, 'espanolada', turn.deadline, () => espRoll(room));
+}
+
+/** Tirada (a mano o a los 5 s): dados, carcel y movimiento. */
+function espRoll(room) {
+  const game = room.match?.espanolada;
+  const turn = game?.turn;
+
+  if (!turn || turn.stage !== 'roll' || game.trade?.status === 'pending') {
+    return;
+  }
+
+  clearRoomTimer(room, 'espanolada');
+  const player = game.players.get(turn.playerId);
+  const dice = [1 + crypto.randomInt(6), 1 + crypto.randomInt(6)];
+  const double = dice[0] === dice[1];
+  game.rollSeq += 1;
+  turn.dice = dice;
+  turn.rolledAt = Date.now();
+  turn.rollSeq = game.rollSeq;
+  turn.stage = 'rolled';
+  const steps = dice[0] + dice[1];
+  const moveAt = turn.rolledAt + ESP_DICE_MS;
+
+  if (player.inJail) {
+    if (double) {
+      player.inJail = false;
+      player.jailTurns = 0;
+      turn.noRepeat = true;
+      espLog(room, `${espName(room, turn.playerId)} saca dobles y sale de Soto del Real.`);
+    } else if (player.jailTurns >= 2) {
+      player.jailTurns = 0;
+      turn.noRepeat = true;
+      espLog(room, `${espName(room, turn.playerId)} paga la fianza de ${ESP.JAIL_FINE} € y sale.`);
+      const then = { kind: 'jail-move', steps, moveAt };
+
+      if (!espCharge(room, turn.playerId, ESP.JAIL_FINE, null, then)) {
+        emitMatchState(room);
+        return;
+      }
+
+      player.inJail = false;
+    } else {
+      player.jailTurns += 1;
+      espLog(room, `${espName(room, turn.playerId)} sigue en Soto del Real.`);
+      setRoomTimer(room, 'espanolada', moveAt, () => espEndTurn(room));
+      emitMatchState(room);
+      return;
+    }
+  } else if (double) {
+    turn.doubles += 1;
+
+    if (turn.doubles >= 3) {
+      espLog(room, `${espName(room, turn.playerId)} saca tres dobles seguidos: sospechoso. A Soto del Real.`);
+      setRoomTimer(room, 'espanolada', moveAt, () => espSendToJail(room, turn.playerId));
+      emitMatchState(room);
+      return;
+    }
+  }
+
+  espStartMove(room, turn.playerId, espForwardPath(game, player.position, steps), steps >= 9 ? 'sprint' : steps >= 6 ? 'run' : 'walk', moveAt);
+}
+
+function espForwardPath(game, from, steps) {
+  const total = game.cells.length;
+  return Array.from({ length: steps + 1 }, (_value, index) => (from + index) % total);
+}
+
+/** Mueve la ficha por un camino (los clientes la animan) y al llegar se resuelve la casilla. */
+function espStartMove(room, playerId, path, kind, startsAt = Date.now() + 200) {
+  const game = room.match.espanolada;
+  const player = game.players.get(playerId);
+  const turn = game.turn;
+  game.moveSeq += 1;
+  const stepMs = ESP_STEP_MS[kind];
+  turn.move = { seq: game.moveSeq, playerId, path, kind, startsAt, stepMs };
+  turn.stage = 'moving';
+  player.position = path[path.length - 1];
+
+  // Pasar por la salida hacia delante (no yendo a la carcel ni hacia atras).
+  const forward = kind !== 'jail' && kind !== 'back' && path.length > 1 && path.slice(1).some((index) => index === 0);
+
+  if (forward) {
+    player.money += ESP.GO_SALARY;
+    espLog(room, `${espName(room, playerId)} pasa por la Salida y cobra ${ESP.GO_SALARY} €.`);
+  }
+
+  const endsAt = startsAt + Math.max(1, path.length - 1) * stepMs + 250;
+  setRoomTimer(room, 'espanolada', endsAt, () => (kind === 'jail' ? espEndTurn(room) : espLand(room)));
+  emitMatchState(room);
+}
+
+function espSendToJail(room, playerId) {
+  const game = room.match.espanolada;
+  const player = game.players.get(playerId);
+  player.inJail = true;
+  player.jailTurns = 0;
+  game.turn.noRepeat = true;
+  espLog(room, `${espName(room, playerId)} entra en Soto del Real.`);
+  espStartMove(room, playerId, [player.position, espJailIndex(game)], 'jail');
+}
+
+/** La ficha ha llegado: comprar, pagar, carta, impuesto o carcel. */
+function espLand(room) {
+  const game = room.match?.espanolada;
+  const turn = game?.turn;
+
+  if (!turn) {
+    return;
+  }
+
+  const player = game.players.get(turn.playerId);
+  const cell = game.cells[player.position];
+
+  if (['property', 'station', 'utility'].includes(cell.kind)) {
+    if (!cell.ownerId) {
+      if (player.money >= cell.price) {
+        turn.stage = 'buy';
+        turn.offer = cell.index;
+        turn.deadline = Date.now() + ESP_BUY_MS;
+        setRoomTimer(room, 'espanolada', turn.deadline, () => espDecide(room, false));
+        emitMatchState(room);
+        return;
+      }
+
+      espLog(room, `${espName(room, turn.playerId)} no tiene ni para ${cell.name}.`);
+    } else if (cell.ownerId === turn.playerId) {
+      // Calle propia con el grupo completo: oferta de casa (como la de comprar, 15 s).
+      if (espBuildableCells(game, turn.playerId).some((entry) => entry.index === cell.index)) {
+        turn.stage = 'house';
+        turn.offer = cell.index;
+        turn.deadline = Date.now() + ESP_HOUSE_MS;
+        setRoomTimer(room, 'espanolada', turn.deadline, () => espHouseDecide(room, false));
+        emitMatchState(room);
+        return;
+      }
+    } else if (cell.mortgaged) {
+      espLog(room, `${cell.name} está hipotecada: ${espName(room, turn.playerId)} no paga nada.`);
+    } else if (!game.players.get(cell.ownerId)?.bankrupt) {
+      const rent = espRent(game, cell, turn);
+      espLog(room, `${espName(room, turn.playerId)} paga ${rent} € a ${espName(room, cell.ownerId)} por ${cell.name}.`);
+
+      if (!espCharge(room, turn.playerId, rent, cell.ownerId)) {
+        return;
+      }
+    }
+  } else if (cell.kind === 'incomeTax' || cell.kind === 'luxuryTax') {
+    espLog(room, `${espName(room, turn.playerId)} paga ${cell.amount} € en "${cell.name}".`);
+
+    if (!espCharge(room, turn.playerId, cell.amount, null)) {
+      return;
+    }
+  } else if (cell.kind === 'chance' || cell.kind === 'community') {
+    espDrawCard(room, cell.kind);
+    return;
+  } else if (cell.kind === 'goToJail') {
+    espSendToJail(room, turn.playerId);
+    return;
+  }
+
+  turn.rentFlag = null;
+  espAfterAction(room);
+}
+
+/** Alquiler: calles (doble con el grupo completo y sin casas), emblematicos (estaciones) y servicios. */
+function espRent(game, cell, turn) {
+  const owned = game.cells.filter((other) => other.ownerId === cell.ownerId);
+
+  if (cell.kind === 'station') {
+    const count = owned.filter((other) => other.kind === 'station').length;
+    return ESP.STATION_RENTS[Math.max(0, count - 1)] * (turn.rentFlag === 'double' ? 2 : 1);
+  }
+
+  if (cell.kind === 'utility') {
+    const count = owned.filter((other) => other.kind === 'utility').length;
+    const sum = (turn.dice?.[0] || 0) + (turn.dice?.[1] || 0) || 7;
+    return sum * (turn.rentFlag === 'utility10' || count >= 2 ? 10 : 4);
+  }
+
+  const group = game.cells.filter((other) => other.group === cell.group);
+  const fullGroup = group.every((other) => other.ownerId === cell.ownerId);
+  return cell.houses > 0 ? cell.rents[cell.houses] : cell.rents[0] * (fullGroup ? 2 : 1);
+}
+
+/** Comprar o no la casilla ofrecida (si no decide en 15 s, no compra). */
+function espDecide(room, buy) {
+  const game = room.match?.espanolada;
+  const turn = game?.turn;
+
+  if (!turn || turn.stage !== 'buy') {
+    return;
+  }
+
+  clearRoomTimer(room, 'espanolada');
+  const cell = game.cells[turn.offer];
+  const player = game.players.get(turn.playerId);
+
+  turn.offer = null;
+
+  if (buy && player.money >= cell.price) {
+    player.money -= cell.price;
+    cell.ownerId = turn.playerId;
+    espLog(room, `${espName(room, turn.playerId)} compra ${cell.name} por ${cell.price} €.`);
+    espShowBuilt(room);
+    return;
+  }
+
+  espLog(room, `${espName(room, turn.playerId)} pasa de comprar ${cell.name}.`);
+  espAfterAction(room);
+}
+
+/** Tras comprar o construir, la camara se queda unos segundos en el jugador mientras sale el edificio. */
+function espShowBuilt(room) {
+  const turn = room.match.espanolada.turn;
+  turn.stage = 'built';
+  emitMatchState(room);
+  setRoomTimer(room, 'espanolada', Date.now() + ESP_BUILT_MS, () => espAfterAction(room));
+}
+
+/** Poner o no una casa en la calle propia en la que ha caido (si no decide en 15 s, no construye). */
+function espHouseDecide(room, build) {
+  const game = room.match?.espanolada;
+  const turn = game?.turn;
+
+  if (!turn || turn.stage !== 'house') {
+    return;
+  }
+
+  clearRoomTimer(room, 'espanolada');
+  const cell = game.cells[turn.offer];
+  const player = game.players.get(turn.playerId);
+  turn.offer = null;
+
+  if (build && espBuildableCells(game, turn.playerId).some((entry) => entry.index === cell.index)) {
+    player.money -= cell.houseCost;
+    cell.houses += 1;
+    espLog(room, `${espName(room, turn.playerId)} ${cell.houses === 5 ? 'levanta un hotel' : 'construye una casa'} en ${cell.name}.`);
+    espShowBuilt(room);
+    return;
+  }
+
+  espAfterAction(room);
+}
+
+function espDrawCard(room, deck) {
+  const game = room.match.espanolada;
+  const turn = game.turn;
+  const source = deck === 'chance' ? ESP.CHANCE : ESP.COMMUNITY;
+
+  if (!game.decks[deck].length) {
+    game.decks[deck] = shuffle([...source.keys()]);
+  }
+
+  const card = source[game.decks[deck].pop()];
+  game.cardSeq += 1;
+  turn.stage = 'card';
+  turn.card = { seq: game.cardSeq, deck, text: card.text, effect: card.effect };
+  turn.deadline = Date.now() + ESP_CARD_MS;
+  setRoomTimer(room, 'espanolada', turn.deadline, () => espApplyCard(room));
+  emitMatchState(room);
+}
+
+function espApplyCard(room) {
+  const game = room.match?.espanolada;
+  const turn = game?.turn;
+
+  if (!turn || turn.stage !== 'card') {
+    return;
+  }
+
+  const effect = turn.card.effect;
+  const playerId = turn.playerId;
+  const player = game.players.get(playerId);
+  const total = game.cells.length;
+
+  switch (effect.type) {
+    case 'money':
+      if (effect.amount >= 0) {
+        player.money += effect.amount;
+      } else if (!espCharge(room, playerId, -effect.amount, null)) {
+        return;
+      }
+      break;
+    case 'each': {
+      const others = game.order.filter((id) => id !== playerId && !game.players.get(id).bankrupt);
+
+      if (effect.amount < 0) {
+        if (!espPay(room, playerId, others.map((id) => ({ to: id, amount: -effect.amount })))) {
+          return;
+        }
+        break;
+      }
+
+      for (const otherId of others) {
+        espCharge(room, otherId, effect.amount, playerId);
+
+        if (!room.match?.espanolada || game.winnerId) {
+          return;
+        }
+      }
+      break;
+    }
+    case 'repairs': {
+      const owned = game.cells.filter((cell) => cell.ownerId === playerId);
+      const cost = owned.reduce((sum, cell) => sum + (cell.houses === 5 ? effect.hotel : cell.houses * effect.house), 0);
+
+      if (cost && !espCharge(room, playerId, cost, null)) {
+        return;
+      }
+      break;
+    }
+    case 'jailFree':
+      player.jailCards += 1;
+      break;
+    case 'jail':
+      espSendToJail(room, playerId);
+      return;
+    case 'back': {
+      const path = Array.from({ length: effect.steps + 1 }, (_value, index) => (player.position - index + total) % total);
+      espStartMove(room, playerId, path, 'back');
+      return;
+    }
+    case 'move': {
+      const target = espCardTarget(game, player.position, effect.target);
+      turn.rentFlag = effect.doubleRent ? 'double' : effect.target === 'nearest-utility' ? 'utility10' : null;
+      const steps = (target - player.position + total) % total;
+      espStartMove(room, playerId, espForwardPath(game, player.position, steps), steps >= 9 ? 'sprint' : steps >= 6 ? 'run' : 'walk');
+      return;
+    }
+    default:
+      break;
+  }
+
+  turn.card = null;
+  espAfterAction(room);
+}
+
+/** Casilla a la que manda una carta de "avanza hasta…". */
+function espCardTarget(game, position, target) {
+  const total = game.cells.length;
+  const ahead = (kind) => {
+    for (let step = 1; step <= total; step += 1) {
+      const index = (position + step) % total;
+
+      if (game.cells[index].kind === kind) {
+        return index;
+      }
+    }
+
+    return position;
+  };
+
+  if (target === 'go') return 0;
+  if (target === 'nearest-emblem') return ahead('station');
+  if (target === 'nearest-utility') return ahead('utility');
+  if (target === 'last-property') return game.cells.map((cell) => cell.kind).lastIndexOf('property');
+  if (target.startsWith('emblem-')) return game.cells.filter((cell) => cell.kind === 'station')[Number(target.slice(7))].index;
+  if (target.startsWith('first-of-side-')) return game.cells.find((cell) => cell.kind === 'property' && cell.side === Number(target.slice(14))).index;
+  return position;
+}
+
+/** Cobro a un solo acreedor (o al banco si creditorId es null). Ver espPay. */
+function espCharge(room, payerId, amount, creditorId, then) {
+  return espPay(room, payerId, [{ to: creditorId, amount }], then);
+}
+
+/**
+ * Cobro: si le llega, paga y devuelve true. Si no le llega y es el jugador del turno pero vendiendo casas e
+ * hipotecando podria pagar, entra en "deuda": 30 s para vender o hipotecar (y la jugada sigue con `then` al pagar).
+ * Si no, se venden e hipotecan solas sus cosas; si aun asi no llega, bancarrota y lo que tenga pasa al acreedor.
+ * Devuelve false si no ha pagado todavia (deuda) o ha quebrado.
+ */
+function espPay(room, payerId, payments, then = { kind: 'after' }) {
+  const game = room.match.espanolada;
+  const payer = game.players.get(payerId);
+  const total = payments.reduce((sum, payment) => sum + payment.amount, 0);
+
+  if (payer.money >= total) {
+    espTransfer(game, payer, payments);
+    return true;
+  }
+
+  const turn = game.turn;
+
+  if (turn?.playerId === payerId && espWorth(game, payerId) >= total) {
+    turn.stage = 'debt';
+    turn.debt = { payments, total, then };
+    turn.deadline = Date.now() + ESP_DEBT_MS;
+    setRoomTimer(room, 'espanolada', turn.deadline, () => espDebtTimeout(room));
+    espLog(room, `${espName(room, payerId)} debe ${total} € y no le llega: a vender o hipotecar.`);
+    emitMatchState(room);
+    return false;
+  }
+
+  espAutoRaise(room, payerId, total);
+
+  if (payer.money >= total) {
+    espTransfer(game, payer, payments);
+    return true;
+  }
+
+  const creditorId = payments.length === 1 ? payments[0].to : null;
+
+  if (creditorId) {
+    game.players.get(creditorId).money += payer.money;
+  }
+
+  payer.money = 0;
+  espBankrupt(room, payerId, creditorId);
+  return false;
+}
+
+function espTransfer(game, payer, payments) {
+  for (const payment of payments) {
+    payer.money -= payment.amount;
+
+    if (payment.to) {
+      game.players.get(payment.to).money += payment.amount;
+    }
+  }
+}
+
+/** Lo que podria juntar: dinero + casas a mitad de precio + hipotecar lo que no este hipotecado. */
+function espWorth(game, playerId) {
+  return game.cells
+    .filter((cell) => cell.ownerId === playerId)
+    .reduce((sum, cell) => sum + cell.houses * Math.floor((cell.houseCost || 0) / 2) + (cell.mortgaged ? 0 : espMortgageValue(cell)), game.players.get(playerId).money);
+}
+
+function espMortgageValue(cell) {
+  return Math.floor(cell.price / 2);
+}
+
+/** Levantar la hipoteca: lo que dieron mas un 10 %. */
+function espUnmortgageCost(cell) {
+  return Math.ceil(espMortgageValue(cell) * 1.1);
+}
+
+/** Se puede vender una casa de esa calle (de forma pareja: primero las que mas tienen). */
+function espCanSellHouse(game, cell, playerId) {
+  if (cell.ownerId !== playerId || !cell.houses) {
+    return false;
+  }
+
+  return cell.houses >= Math.max(...game.cells.filter((other) => other.group === cell.group).map((other) => other.houses));
+}
+
+/** Se puede hipotecar: propia, sin hipotecar y sin casas en todo su grupo. */
+function espCanMortgage(game, cell, playerId) {
+  if (cell.ownerId !== playerId || cell.mortgaged) {
+    return false;
+  }
+
+  return cell.kind !== 'property' || game.cells.every((other) => other.group !== cell.group || !other.houses);
+}
+
+function espSellHouse(room, playerId, cell) {
+  const game = room.match.espanolada;
+  cell.houses -= 1;
+  game.players.get(playerId).money += Math.floor(cell.houseCost / 2);
+}
+
+function espMortgage(room, playerId, cell) {
+  const game = room.match.espanolada;
+  cell.mortgaged = true;
+  game.players.get(playerId).money += espMortgageValue(cell);
+}
+
+/** Vende casas e hipoteca solo, hasta juntar `amount` (cuando se acaba el tiempo o no es su turno). */
+function espAutoRaise(room, playerId, amount) {
+  const game = room.match.espanolada;
+  const player = game.players.get(playerId);
+  let sold = 0;
+  let mortgaged = 0;
+
+  while (player.money < amount) {
+    const cell = game.cells.find((entry) => espCanSellHouse(game, entry, playerId));
+
+    if (!cell) {
+      break;
+    }
+
+    espSellHouse(room, playerId, cell);
+    sold += 1;
+  }
+
+  while (player.money < amount) {
+    const cell = game.cells.filter((entry) => espCanMortgage(game, entry, playerId)).sort((a, b) => a.price - b.price)[0];
+
+    if (!cell) {
+      break;
+    }
+
+    espMortgage(room, playerId, cell);
+    mortgaged += 1;
+  }
+
+  if (sold || mortgaged) {
+    const parts = [sold && `malvende ${sold} ${sold === 1 ? 'casa' : 'casas'}`, mortgaged && `hipoteca ${mortgaged} ${mortgaged === 1 ? 'propiedad' : 'propiedades'}`].filter(Boolean);
+    espLog(room, `${espName(room, playerId)} ${parts.join(' e ')} para poder pagar.`);
+  }
+}
+
+/** En deuda: si ya le llega, paga y la jugada sigue. */
+function espCheckDebt(room) {
+  const game = room.match.espanolada;
+  const turn = game.turn;
+  const player = game.players.get(turn.playerId);
+
+  if (turn.stage !== 'debt' || player.money < turn.debt.total) {
+    return;
+  }
+
+  clearRoomTimer(room, 'espanolada');
+  espTransfer(game, player, turn.debt.payments);
+  const then = turn.debt.then;
+  turn.debt = null;
+  espLog(room, `${espName(room, turn.playerId)} consigue pagar.`);
+  espContinue(room, then);
+}
+
+function espDebtTimeout(room) {
+  const game = room.match?.espanolada;
+  const turn = game?.turn;
+
+  if (!turn || turn.stage !== 'debt') {
+    return;
+  }
+
+  const player = game.players.get(turn.playerId);
+  espAutoRaise(room, turn.playerId, turn.debt.total);
+
+  if (player.money >= turn.debt.total) {
+    espCheckDebt(room);
+    return;
+  }
+
+  const payments = turn.debt.payments;
+  const creditorId = payments.length === 1 ? payments[0].to : null;
+
+  if (creditorId) {
+    game.players.get(creditorId).money += player.money;
+  }
+
+  player.money = 0;
+  turn.debt = null;
+  espBankrupt(room, turn.playerId, creditorId);
+}
+
+/** Sigue la jugada que quedo a medias por una deuda. */
+function espContinue(room, then) {
+  const game = room.match.espanolada;
+  const turn = game.turn;
+
+  if (then?.kind === 'jail-move') {
+    const player = game.players.get(turn.playerId);
+    player.inJail = false;
+    const steps = then.steps;
+    espStartMove(room, turn.playerId, espForwardPath(game, player.position, steps), steps >= 9 ? 'sprint' : steps >= 6 ? 'run' : 'walk', Math.max(Date.now() + 200, then.moveAt));
+    return;
+  }
+
+  turn.card = null;
+  turn.rentFlag = null;
+  espAfterAction(room);
+}
+
+function espBankrupt(room, playerId, creditorId) {
+  const game = room.match.espanolada;
+  const player = game.players.get(playerId);
+  player.bankrupt = true;
+  player.jailCards = 0;
+  game.bankruptIds.push(playerId);
+
+  for (const cell of game.cells.filter((entry) => entry.ownerId === playerId)) {
+    cell.ownerId = creditorId || null;
+    cell.houses = 0;
+    // Al banco vuelve limpia; al acreedor le llega tal cual (hipotecada si lo estaba).
+    cell.mortgaged = creditorId ? cell.mortgaged : false;
+  }
+
+  espLog(room, `💀 ${espName(room, playerId)} se arruina${creditorId ? ` y ${espName(room, creditorId)} se queda con todo` : ' y el banco se lo queda todo'}.`);
+  const alive = game.order.filter((id) => !game.players.get(id).bankrupt);
+
+  if (alive.length <= 1) {
+    espFinish(room, alive[0] || null);
+    return;
+  }
+
+  // Si quiebra el del turno, pasa el turno.
+  if (game.turn?.playerId === playerId) {
+    clearRoomTimer(room, 'espanolada');
+    setRoomTimer(room, 'espanolada', Date.now() + ESP_PAUSE_MS, () => espNextTurn(room));
+    game.turn.stage = 'done';
+    emitMatchState(room);
+  }
+}
+
+/** Tras resolver la casilla: dobles (vuelve a tirar), tiempo para construir o siguiente turno. */
+function espAfterAction(room) {
+  const game = room.match.espanolada;
+  const turn = game.turn;
+
+  if (game.winnerId || game.players.get(turn.playerId).bankrupt) {
+    return;
+  }
+
+  const double = turn.dice && turn.dice[0] === turn.dice[1];
+
+  if (double && !turn.noRepeat && !game.players.get(turn.playerId).inJail) {
+    turn.stage = 'done';
+    emitMatchState(room);
+    setRoomTimer(room, 'espanolada', Date.now() + ESP_PAUSE_MS, () => espStartTurn(room, turn.playerId, turn.doubles));
+    return;
+  }
+
+  espEndTurn(room);
+}
+
+/** Fin del turno: una pausa corta y el siguiente. */
+function espEndTurn(room) {
+  const game = room.match?.espanolada;
+  const turn = game?.turn;
+
+  if (!turn || game.winnerId) {
+    return;
+  }
+
+  clearRoomTimer(room, 'espanolada');
+  turn.stage = 'done';
+  emitMatchState(room);
+  setRoomTimer(room, 'espanolada', Date.now() + ESP_PAUSE_MS, () => espNextTurn(room));
+}
+
+function espNextTurn(room) {
+  const game = room.match?.espanolada;
+
+  if (!game || game.winnerId) {
+    return;
+  }
+
+  const index = game.order.indexOf(game.turn.playerId);
+
+  for (let step = 1; step <= game.order.length; step += 1) {
+    const playerId = game.order[(index + step) % game.order.length];
+
+    if (!game.players.get(playerId).bankrupt) {
+      espStartTurn(room, playerId);
+      return;
+    }
+  }
+}
+
+/** Casillas donde ese jugador puede poner una casa ahora: grupo completo, de forma pareja y con dinero. */
+function espBuildableCells(game, playerId) {
+  const player = game.players.get(playerId);
+
+  return game.cells.filter((cell) => {
+    if (cell.kind !== 'property' || cell.ownerId !== playerId || cell.houses >= 5 || player.money < cell.houseCost) {
+      return false;
+    }
+
+    const group = game.cells.filter((other) => other.group === cell.group);
+    return (
+      group.every((other) => other.ownerId === playerId && !other.mortgaged) && cell.houses <= Math.min(...group.map((other) => other.houses))
+    );
+  });
+}
+
+/* Negociaciones: el del turno (antes de tirar) ofrece calles, dinero y cartas de la carcel a otro jugador y pide lo
+   mismo a cambio (puede ser un regalo: una parte vacia). Es publica: todos la ven, solo deciden los dos. */
+
+function espTradeSide(raw = {}) {
+  return {
+    cells: [...new Set((Array.isArray(raw.cells) ? raw.cells : []).map(Number).filter(Number.isInteger))],
+    money: Math.max(0, Math.floor(Number(raw.money) || 0)),
+    jailCards: Math.max(0, Math.floor(Number(raw.jailCards) || 0)),
+  };
+}
+
+/** Comprueba una parte del trato: es suyo, le llega y las calles con casas van con todo su grupo. */
+function espTradeSideError(game, playerId, side) {
+  const player = game.players.get(playerId);
+
+  if (!player || player.bankrupt) {
+    return 'Ese jugador ya no juega.';
+  }
+
+  if (side.money > player.money) {
+    return 'No hay tanto dinero.';
+  }
+
+  if (side.jailCards > player.jailCards) {
+    return 'No hay tantas cartas de la cárcel.';
+  }
+
+  for (const index of side.cells) {
+    const cell = game.cells[index];
+
+    if (!cell || cell.ownerId !== playerId) {
+      return 'Alguna de esas calles no es suya.';
+    }
+
+    const group = cell.kind === 'property' ? game.cells.filter((other) => other.group === cell.group) : [];
+
+    if (group.some((other) => other.houses) && !group.every((other) => side.cells.includes(other.index))) {
+      return `Las calles con casas van con su grupo entero (${cell.name}).`;
+    }
+  }
+
+  return null;
+}
+
+function espTradeEmpty(side) {
+  return !side.cells.length && !side.money && !side.jailCards;
+}
+
+function espProposeTrade(room, fromId, payload) {
+  const game = room.match.espanolada;
+  const toId = String(payload.toId || '');
+  const give = espTradeSide(payload.give);
+  const get = espTradeSide(payload.get);
+
+  if (toId === fromId || !game.players.has(toId)) {
+    return 'Elige con quién negociar.';
+  }
+
+  if (espTradeEmpty(give) && espTradeEmpty(get)) {
+    return 'La oferta está vacía.';
+  }
+
+  const error = espTradeSideError(game, fromId, give) || espTradeSideError(game, toId, get);
+
+  if (error) {
+    return error;
+  }
+
+  // Mientras la otra persona decide, el turno no corre.
+  clearRoomTimer(room, 'espanolada');
+  game.tradeSeq += 1;
+  game.turn.negotiating = false;
+  game.trade = { seq: game.tradeSeq, fromId, toId, give, get, status: 'pending', deadline: Date.now() + ESP_TRADE_MS };
+  setRoomTimer(room, 'espanolada-trade', game.trade.deadline, () => espResolveTrade(room, 'expired'));
+  emitMatchState(room);
+  return null;
+}
+
+/** Cierra el trato (aceptado, rechazado, cancelado o sin respuesta); se ve un momento y el turno vuelve a correr. */
+function espResolveTrade(room, status) {
+  const game = room.match?.espanolada;
+  const trade = game?.trade;
+
+  if (!trade || trade.status !== 'pending') {
+    return;
+  }
+
+  clearRoomTimer(room, 'espanolada-trade');
+  const from = espName(room, trade.fromId);
+  const to = espName(room, trade.toId);
+
+  if (status === 'accepted') {
+    const error = espTradeSideError(game, trade.fromId, trade.give) || espTradeSideError(game, trade.toId, trade.get);
+
+    if (error) {
+      status = 'failed';
+    } else {
+      for (const [side, fromId, toId] of [[trade.give, trade.fromId, trade.toId], [trade.get, trade.toId, trade.fromId]]) {
+        const giver = game.players.get(fromId);
+        const taker = game.players.get(toId);
+        giver.money -= side.money;
+        taker.money += side.money;
+        giver.jailCards -= side.jailCards;
+        taker.jailCards += side.jailCards;
+        side.cells.forEach((index) => (game.cells[index].ownerId = toId));
+      }
+
+      espLog(room, `🤝 ${from} y ${to} cierran un trato.`);
+    }
+  }
+
+  if (status === 'rejected') espLog(room, `${to} rechaza el trato de ${from}.`);
+  if (status === 'expired') espLog(room, `${to} no contesta al trato de ${from}.`);
+
+  trade.status = status;
+  trade.deadline = null;
+  setRoomTimer(room, 'espanolada-trade', Date.now() + ESP_TRADE_SHOW_MS, () => {
+    if (room.match?.espanolada?.trade?.seq === trade.seq) {
+      room.match.espanolada.trade = null;
+      emitMatchState(room);
+    }
+  });
+
+  if (game.turn?.stage === 'roll') {
+    espResetRollTimer(room);
+  }
+
+  emitMatchState(room);
+}
+
+function espFinish(room, winnerId) {
+  const game = room.match.espanolada;
+  clearRoomTimer(room, 'espanolada');
+  clearRoomTimer(room, 'espanolada-trade');
+  game.winnerId = winnerId;
+
+  if (game.turn) {
+    game.turn.stage = 'finished';
+  }
+
+  // Puesto: el ganador y despues los arruinados, del ultimo en caer al primero.
+  const ranking = [winnerId, ...[...game.bankruptIds].reverse()].filter(Boolean);
+  game.results = ranking.map((playerId, position) => ({
+    playerId,
+    playerName: espName(room, playerId),
+    position: position + 1,
+    points: ladderPoints(position, ranking.length),
+    money: game.players.get(playerId).money,
+  }));
+  espLog(room, `🏆 ${espName(room, winnerId)} gana la Españolada.`);
+  setRoomTimer(room, 'espanolada', Date.now() + ESP_FINISH_MS, () => enterOwnGameScoreboard(room, game.results));
+  emitMatchState(room);
+}
+
+/* ------------------------------------------------------------------ */
 /* El Impostor                                                         */
 /* ------------------------------------------------------------------ */
 
+/** Palabra al azar que no haya salido todavia en esta partida (si se acaban, vuelven a valer todas). */
+function pickImpostorWord(room) {
+  const used = room.match.usedImpostorWords || (room.match.usedImpostorWords = new Set());
+  const fresh = IMPOSTOR_WORDS.filter((entry) => !used.has(entry.word));
+  const entry = randomItem(fresh.length ? fresh : IMPOSTOR_WORDS);
+  used.add(entry.word);
+  return entry;
+}
+
 function setupImpostor(room) {
   const specialRound = room.match.specialRound;
+  // En el juego propio de El Impostor: votos anonimos (grises) y palabra nueva tras cada votacion sin expulsion.
+  const fullGame = room.match.mode === 'impostor';
+  const wordEntry = pickImpostorWord(room);
 
   specialRound.impostor = {
     impostorId: randomItem(specialRound.participantIds),
-    wordEntry: randomItem(IMPOSTOR_WORDS),
+    wordEntry,
+    words: [wordEntry],
+    fullGame,
     stage: 'turns',
     wordRound: 0,
     turnOrder: [],
@@ -1415,6 +2921,16 @@ function startImpostorWordRound(room, wordRound, emit = true) {
   }
 
   const participantIds = room.match.specialRound.participantIds.filter((playerId) => room.players.has(playerId));
+  // Juego propio: el impostor es el mismo, pero cada 2 rondas de palabras hay palabra (y categoria) nueva: rondas 1-2
+  // la primera, 3-4 la segunda... Asi hay rondas en las que el impostor tiene que arriesgarse sin conocerla.
+  const newWord = impostor.fullGame && wordRound > 1 && (wordRound - 1) % IMPOSTOR_ROUNDS_PER_WORD === 0;
+  impostor.wordChanged = newWord;
+
+  if (newWord) {
+    impostor.wordEntry = pickImpostorWord(room);
+    impostor.words.push(impostor.wordEntry);
+  }
+
   impostor.wordRound = wordRound;
   impostor.stage = 'turns';
   impostor.turnOrder = shuffle(participantIds);
@@ -1426,6 +2942,10 @@ function startImpostorWordRound(room, wordRound, emit = true) {
 
   if (emit) {
     emitMatchState(room);
+  }
+
+  if (newWord) {
+    sendPrivateStates(room);
   }
 }
 
@@ -1500,7 +3020,10 @@ function resolveImpostorVote(room) {
     ejectedId,
     skipCount,
     tally: ranking.map(([playerId, votes]) => ({ playerId, votes })),
-    votes: Array.from(impostor.votes.entries()).map(([voterId, targetId]) => ({ voterId, targetId })),
+    // Votos anonimos (juego propio): solo se sabe cuantos tiene cada uno; salen grises y mezclados.
+    votes: impostor.fullGame
+      ? shuffle(Array.from(impostor.votes.values()).map((targetId) => ({ voterId: null, targetId })))
+      : Array.from(impostor.votes.entries()).map(([voterId, targetId]) => ({ voterId, targetId })),
   };
   impostor.lastRoundResult = roundResult;
 
@@ -1530,6 +3053,8 @@ function finishImpostor(room, roundResult, abandoned = false) {
   const roundsPlayed = Math.max(1, impostor.wordRound);
   const extraRounds = roundsPlayed - 1;
   const impostorPoints = winner === 'impostor' ? 20 + 10 * extraRounds : 0;
+  // Si lo descubren, puntos para todos los inocentes (mas cuanto antes): 20, 15, 10, 5...
+  const innocentPoints = winner === 'innocents' ? Math.max(IMPOSTOR_INNOCENT_MIN_POINTS, IMPOSTOR_INNOCENT_POINTS - 5 * extraRounds) : 0;
   const impostorPlayer = room.players.get(impostor.impostorId);
 
   impostor.stage = 'reveal';
@@ -1544,9 +3069,12 @@ function finishImpostor(room, roundResult, abandoned = false) {
     impostorName: impostorPlayer?.name || 'Jugador desconectado',
     word: impostor.wordEntry.word,
     category: impostor.wordEntry.category,
+    // Todas las palabras que han salido (en el juego propio cambia en cada ronda de palabras).
+    words: impostor.words.map((entry) => ({ word: entry.word, category: entry.category })),
     roundsPlayed,
     extraRounds,
     impostorPoints,
+    innocentPoints,
     tally: roundResult?.tally || [],
     skipCount: roundResult?.skipCount || 0,
     votes: roundResult?.votes || [],
@@ -1556,7 +3084,7 @@ function finishImpostor(room, roundResult, abandoned = false) {
   specialRound.results = specialRound.participantIds.map((playerId) => ({
     playerId,
     playerName: room.players.get(playerId)?.name || '',
-    points: playerId === impostor.impostorId ? impostorPoints : 0,
+    points: playerId === impostor.impostorId ? impostorPoints : innocentPoints,
     correctCount: 0,
     answeredCount: 0,
     finishedAt: null,
@@ -7691,9 +9219,12 @@ function closeMatchRoom(room, reason) {
   gameState.rooms.delete(room.code);
 }
 
-function upsertPlayer(room, socket, playerId, playerName, playerSecret, avatarUrl = '') {
+function upsertPlayer(room, socket, playerId, playerName, playerSecret, chosenAvatarUrl = '') {
   const now = Date.now();
   const existingPlayer = room.players.get(playerId);
+  // Sin foto: una de las caras del crupier al azar (la misma para todos y se conserva si vuelve a entrar).
+  const keptDefault = existingPlayer?.avatarUrl?.startsWith(DEFAULT_FACE_PREFIX) ? existingPlayer.avatarUrl : '';
+  const avatarUrl = chosenAvatarUrl || keptDefault || randomItem(DEFAULT_FACES);
 
   if (existingPlayer) {
     existingPlayer.name = playerName;
@@ -7912,11 +9443,6 @@ io.on('connection', (socket) => {
       return;
     }
 
-    if (!sanitizeAvatarUrl(payload.avatarUrl)) {
-      callback?.({ ok: false, reason: 'La foto de perfil es obligatoria (URL de una imagen).' });
-      return;
-    }
-
     if (!playerId) {
       callback?.({ ok: false, reason: 'El identificador de jugador es obligatorio.' });
       return;
@@ -7951,11 +9477,6 @@ io.on('connection', (socket) => {
 
     if (!playerName) {
       callback?.({ ok: false, reason: 'El nombre de usuario es obligatorio.' });
-      return;
-    }
-
-    if (!sanitizeAvatarUrl(payload.avatarUrl)) {
-      callback?.({ ok: false, reason: 'La foto de perfil es obligatoria (URL de una imagen).' });
       return;
     }
 
@@ -8188,6 +9709,16 @@ io.on('connection', (socket) => {
       return;
     }
 
+    if (room.settings.mode === 'impostor' && players.length < 3) {
+      callback?.({ ok: false, reason: 'El Impostor necesita al menos 3 jugadores.' });
+      return;
+    }
+
+    if (room.settings.mode === 'monopoly' && players.length > ESP_MAX_PLAYERS) {
+      callback?.({ ok: false, reason: `El Monopoly es para ${ESP_MAX_PLAYERS} jugadores como mucho.` });
+      return;
+    }
+
     const guestsReady = players.filter((player) => player.id !== room.hostId).every((player) => player.ready);
 
     if (!guestsReady) {
@@ -8198,8 +9729,12 @@ io.on('connection', (socket) => {
     clearAllRoomTimers(room);
     room.match = {
       phase: 'countdown',
+      mode: room.settings.mode || 'minigames',
       roundNumber: 0,
-      totalRounds: room.settings.rounds,
+      // El bingo es una sola partida (los minijuegos de la bola multicolor no cuentan como rondas).
+      totalRounds: room.settings.mode === 'bingo' || room.settings.mode === 'monopoly' ? 1 : room.settings.rounds,
+      bingo: null,
+      espanolada: null,
       hostPaused: false,
       hostPauseStartedAt: null,
       hostPauseDeadline: null,
@@ -8216,7 +9751,7 @@ io.on('connection', (socket) => {
       playedMinigameIds: new Set(),
     };
 
-    setRoomTimer(room, 'phase', room.match.countdownEndsAt, () => startRoulette(room));
+    setRoomTimer(room, 'phase', room.match.countdownEndsAt, () => startNextRound(room));
     const matchState = toMatchState(room);
     io.to(room.code).emit('match:started', matchState);
     callback?.({ ok: true, lobby: toLobby(room), match: matchState });
@@ -8697,6 +10232,183 @@ io.on('connection', (socket) => {
     emitMatchState(room);
     maybeResolveImpostorVote(room);
     callback?.({ ok: true, match: toMatchState(room) });
+  });
+
+  // Españolada: acciones del jugador del turno (tirar, comprar, poner casa, negociar, vender, hipotecar, carcel) y la
+  // respuesta del otro jugador a un trato.
+  socket.on('match:esp-action', (payload = {}, callback) => {
+    const room = getRoomFromPayload(payload);
+    const player = getRequestPlayer(room, payload);
+    const game = room?.match?.espanolada;
+    const turn = game?.turn;
+    const action = String(payload.action || '');
+
+    if (!room || !player || !turn || room.match.phase !== 'espanolada' || game.winnerId) {
+      callback?.({ ok: false, reason: 'No hay partida en juego.' });
+      return;
+    }
+
+    // La otra parte de un trato decide aunque no sea su turno.
+    if (action === 'trade-accept' || action === 'trade-reject') {
+      if (game.trade?.status !== 'pending' || game.trade.toId !== player.id) {
+        callback?.({ ok: false, reason: 'No hay ningún trato para ti.' });
+        return;
+      }
+
+      espResolveTrade(room, action === 'trade-accept' ? 'accepted' : 'rejected');
+      callback?.({ ok: true });
+      return;
+    }
+
+    if (turn.playerId !== player.id) {
+      callback?.({ ok: false, reason: 'No es tu turno.' });
+      return;
+    }
+
+    const me = game.players.get(player.id);
+    const tradePending = game.trade?.status === 'pending';
+    const cell = game.cells[Number(payload.cellIndex)];
+
+    if (action === 'roll' && turn.stage === 'roll' && !tradePending) {
+      turn.negotiating = false;
+      espRoll(room);
+    } else if ((action === 'buy' || action === 'pass') && turn.stage === 'buy') {
+      espDecide(room, action === 'buy');
+    } else if (action === 'card-close' && turn.stage === 'card') {
+      clearRoomTimer(room, 'espanolada');
+      espApplyCard(room);
+    } else if ((action === 'house-buy' || action === 'house-pass') && turn.stage === 'house') {
+      espHouseDecide(room, action === 'house-buy');
+    } else if ((action === 'trade-open' || action === 'trade-close') && turn.stage === 'roll' && !tradePending) {
+      // Abrir o cerrar el menu de negociar vuelve a dar 25 s.
+      turn.negotiating = action === 'trade-open';
+      espResetRollTimer(room);
+      emitMatchState(room);
+    } else if (action === 'trade-propose' && turn.stage === 'roll' && !tradePending) {
+      const error = espProposeTrade(room, player.id, payload);
+
+      if (error) {
+        callback?.({ ok: false, reason: error });
+        return;
+      }
+    } else if (action === 'trade-cancel' && tradePending && game.trade.fromId === player.id) {
+      espResolveTrade(room, 'cancelled');
+    } else if (action === 'sell-house' && (turn.stage === 'roll' || turn.stage === 'debt') && cell && espCanSellHouse(game, cell, player.id)) {
+      espSellHouse(room, player.id, cell);
+      espLog(room, `${espName(room, player.id)} vende ${cell.houses === 4 ? 'el hotel' : 'una casa'} de ${cell.name}.`);
+      emitMatchState(room);
+      espCheckDebt(room);
+    } else if (action === 'mortgage' && (turn.stage === 'roll' || turn.stage === 'debt') && cell && espCanMortgage(game, cell, player.id)) {
+      espMortgage(room, player.id, cell);
+      espLog(room, `${espName(room, player.id)} hipoteca ${cell.name} por ${espMortgageValue(cell)} €.`);
+      emitMatchState(room);
+      espCheckDebt(room);
+    } else if (
+      action === 'unmortgage' && turn.stage === 'roll' && cell?.ownerId === player.id && cell.mortgaged && me.money >= espUnmortgageCost(cell)
+    ) {
+      me.money -= espUnmortgageCost(cell);
+      cell.mortgaged = false;
+      espLog(room, `${espName(room, player.id)} levanta la hipoteca de ${cell.name}.`);
+      emitMatchState(room);
+    } else if (action === 'jail-pay' && turn.stage === 'roll' && me.inJail && me.money >= ESP.JAIL_FINE) {
+      me.money -= ESP.JAIL_FINE;
+      me.inJail = false;
+      me.jailTurns = 0;
+      espLog(room, `${espName(room, player.id)} paga la fianza y sale de Soto del Real.`);
+      emitMatchState(room);
+    } else if (action === 'jail-card' && turn.stage === 'roll' && me.inJail && me.jailCards > 0) {
+      me.jailCards -= 1;
+      me.inJail = false;
+      me.jailTurns = 0;
+      espLog(room, `${espName(room, player.id)} usa su carta y sale de Soto del Real.`);
+      emitMatchState(room);
+    } else {
+      callback?.({ ok: false, reason: 'Ahora no se puede hacer eso.' });
+      return;
+    }
+
+    callback?.({ ok: true });
+  });
+
+  // Bingo: eleccion de uno de los 4 cartones.
+  socket.on('match:bingo-choose', (payload = {}, callback) => {
+    const room = getRoomFromPayload(payload);
+    const player = getRequestPlayer(room, payload);
+    const bingo = room?.match?.bingo;
+    const mine = bingo?.players.get(player?.id);
+    const option = Number(payload.option);
+
+    if (!room || !mine || room.match.phase !== 'bingo' || bingo.stage !== 'choosing' || !mine.options[option]) {
+      callback?.({ ok: false, reason: 'Ahora no se puede elegir carton.' });
+      return;
+    }
+
+    mine.card = mine.options[option];
+    callback?.({ ok: true });
+    const activeIds = getActivePlayers(room).map((entry) => entry.id).filter((playerId) => bingo.players.has(playerId));
+
+    if (activeIds.every((playerId) => bingo.players.get(playerId).card)) {
+      clearRoomTimer(room, 'bingo');
+      startBingoDrawing(room);
+    } else {
+      emitMatchState(room);
+    }
+  });
+
+  // Bingo: tachar el numero de la bola que acaba de salir.
+  socket.on('match:bingo-mark', (payload = {}, callback) => {
+    const room = getRoomFromPayload(payload);
+    const player = getRequestPlayer(room, payload);
+    const bingo = room?.match?.bingo;
+    const mine = bingo?.players.get(player?.id);
+    const index = Number(payload.index);
+    const draw = bingo?.draw;
+
+    if (!room || !mine || room.match.phase !== 'bingo' || bingo.stage !== 'drawing' || draw?.kind !== 'number') {
+      callback?.({ ok: false, reason: 'No hay numero que tachar.' });
+      return;
+    }
+
+    if (Date.now() < draw.revealAt - 300 || mine.card[index] !== draw.number || mine.marked[index]) {
+      callback?.({ ok: false, reason: 'Ese numero no es el que ha salido.' });
+      return;
+    }
+
+    markBingoCell(mine, index);
+    callback?.({ ok: true });
+    emitMatchState(room);
+    maybeCloseBingoDraw(room);
+  });
+
+  // Bingo: el ganador del minijuego tacha la casilla que quiera de su carton.
+  socket.on('match:bingo-pick', (payload = {}, callback) => {
+    const room = getRoomFromPayload(payload);
+    const player = getRequestPlayer(room, payload);
+    const bingo = room?.match?.bingo;
+    const mine = bingo?.players.get(player?.id);
+    const index = Number(payload.index);
+
+    if (!room || !mine || room.match.phase !== 'bingo' || bingo.stage !== 'picking' || mine.picks <= 0) {
+      callback?.({ ok: false, reason: 'No tienes numero para elegir.' });
+      return;
+    }
+
+    if (!Number.isInteger(index) || index < 0 || index >= mine.marked.length || mine.marked[index]) {
+      callback?.({ ok: false, reason: 'Esa casilla ya esta tachada.' });
+      return;
+    }
+
+    markBingoCell(mine, index);
+    mine.picks = mine.marked.every(Boolean) ? 0 : mine.picks - 1;
+    callback?.({ ok: true });
+
+    if ([...bingo.players.values()].every((entry) => entry.picks <= 0)) {
+      clearRoomTimer(room, 'bingo');
+      bingo.pickEndsAt = null;
+      continueBingo(room, Date.now() + BINGO_LEAD_MS);
+    } else {
+      emitMatchState(room);
+    }
   });
 
   socket.on('match:ten-but-spin', (payload = {}, callback) => {

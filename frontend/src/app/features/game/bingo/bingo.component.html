@@ -1,0 +1,112 @@
+<section class="bingo" #root aria-label="Bingo" [class.mobile]="mobile()">
+  <!-- Centro: el bombo en 3D y, debajo, los personajes (bailan si les ha tocado el numero). En movil, arriba a todo el
+       ancho y sin personajes. -->
+  <div class="stage-column" [style.width.px]="centerWidth()" [style.height.px]="mobile() ? mobileSceneBottom() - 56 : null">
+    <div class="scene-host" #sceneHost>
+      <canvas #canvas aria-hidden="true"></canvas>
+    </div>
+
+    @if (lastDrawn().length) {
+    <div class="drawn-strip" aria-label="Últimos números">
+      @for (number of lastDrawn(); track number) {
+      <span class="drawn-ball">{{ number }}</span>
+      }
+      <small>{{ drawnCount() }}/40</small>
+    </div>
+    }
+
+    @if (!mobile()) {
+    <app-mii-stage class="miis" [players]="miis()" mode="scoreboard" [fill]="true" />
+    }
+  </div>
+
+  <!-- Arriba solo el titulo: la bola se ve en el bombo y la multicolor ya lleva a la ruleta. -->
+  <header class="hud">
+    <span class="title-pill">Bingo</span>
+  </header>
+
+  <!-- Cartones de todos (el mio salta al centro cuando hay que tachar o elegir). -->
+  @if (state()?.stage !== 'choosing') {
+  @for (board of boards(); track board.playerId) {
+  @if (board.card) {
+  <article class="board" [class.mine]="board.mine" [class.focused]="board.focused" [class.winner]="board.bingo" [class.dark]="board.dark"
+    [style.left.px]="board.slot.x" [style.top.px]="board.slot.y" [style.width.px]="board.slot.width"
+    [style.--board-color]="board.color" [attr.aria-label]="'Cartón de ' + board.name">
+    <header class="board-head">
+      <app-player-avatar [avatarUrl]="board.avatarUrl" [name]="board.name" [color]="board.avatarColor" [size]="22" />
+      <strong>{{ board.name }}{{ board.mine ? ' (tú)' : '' }}</strong>
+      <span class="lines">{{ board.lines }} {{ board.lines === 1 ? 'línea' : 'líneas' }} · faltan {{ board.remaining }}</span>
+    </header>
+    <div class="grid">
+      @for (number of board.card; track $index; let index = $index) {
+      <button type="button" class="cell" [class.marked]="board.marked[index]" [class.hot]="index === board.hot && !board.marked[index]"
+        [class.pickable]="board.focused && mustPick() && !board.marked[index]" [disabled]="!board.focused"
+        (click)="tapCell(index)">
+        {{ number }}
+      </button>
+      }
+    </div>
+    @if (board.focused) {
+    <p class="board-hint">
+      @if (mustPick()) {
+      ¡Has ganado el minijuego! Toca el número que quieras · {{ pickSeconds() }}s
+      } @else {
+      ¡Tienes el {{ currentNumber() }}! Tócalo · {{ markSeconds() }}s
+      }
+    </p>
+    }
+  </article>
+  }
+  }
+  }
+
+  @if (focused()) {
+  <div class="focus-dim" aria-hidden="true"></div>
+  }
+
+  <!-- Eleccion de carton: 4 opciones. -->
+  @if (state()?.stage === 'choosing' && me(); as me) {
+  <div class="overlay">
+    <section class="choose-card">
+      <h2>{{ me.card ? 'Esperando al resto...' : 'Elige tu cartón' }}</h2>
+      <p>{{ choiceSeconds() }}s</p>
+      <div class="options">
+        @for (option of me.options || []; track $index; let optionIndex = $index) {
+        <button type="button" class="option" [class.chosen]="me.card?.join() === option.join()"
+          [disabled]="!!me.card || sending()" [style.--board-color]="shirtColor(me.playerId)" (click)="choose(optionIndex)">
+          <span class="grid mini">
+            @for (number of option; track $index) {
+            <span class="cell">{{ number }}</span>
+            }
+          </span>
+        </button>
+        }
+      </div>
+    </section>
+  </div>
+  }
+
+  @if (toast()) {
+  <div class="toast" role="status">{{ toast() }}</div>
+  }
+
+  <!-- Final: bingo y puntos de cada uno (despues, el marcador de siempre). -->
+  @if (state()?.stage === 'finished' && results().length) {
+  <div class="overlay results-overlay">
+    <section class="results-card">
+      <h2>¡BINGO!</h2>
+      <p class="hint">{{ state()?.linePoints }} puntos por línea · +{{ state()?.winPoints }} por cantar bingo</p>
+      <ol>
+        @for (row of results(); track row.playerId) {
+        <li [class.mine]="row.mine" [class.winner]="row.bingo">
+          <app-player-avatar [avatarUrl]="row.avatarUrl" [name]="row.playerName" [color]="row.color" [size]="28" />
+          <b class="name">{{ row.playerName }}{{ row.mine ? ' (tú)' : '' }}</b>
+          <span class="what">{{ row.bingo ? '¡BINGO!' : row.lines + ' ' + (row.lines === 1 ? 'línea' : 'líneas') }}</span>
+          <span class="points">+{{ row.points }}</span>
+        </li>
+        }
+      </ol>
+    </section>
+  </div>
+  }
+</section>

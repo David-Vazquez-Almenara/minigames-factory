@@ -50,6 +50,10 @@ export class ImpostorComponent {
   });
   readonly isParticipant = computed(() => Boolean(this.specialRound()?.participantIds.includes(this.currentPlayerId)));
   readonly roleHidden = signal(false);
+  /** Aviso de palabra nueva (juego propio): se ve unos segundos o hasta que se toca. */
+  readonly wordAnnouncement = signal<{ impostor: boolean; value: string } | null>(null);
+  private announcedWordRound = 0;
+  private announcementTimer: ReturnType<typeof setTimeout> | null = null;
   readonly sending = signal(false);
   readonly errorMessage = signal('');
 
@@ -151,7 +155,7 @@ export class ImpostorComponent {
       text: `Nadie fue expulsado. (${reason})`,
       subtitle: outcome
         ? 'Era la última ronda: el impostor se sale con la suya.'
-        : `Siguiente ronda de palabras: ${state.wordRound + 1} de ${state.maxRounds}.`,
+        : `Siguiente ronda de palabras: ${state.wordRound + 1} de ${state.maxRounds}${state.fullGame && state.wordRound % 2 === 0 ? ', con palabra nueva' : ''}.`,
       dramatic: Boolean(outcome),
     };
   });
@@ -168,6 +172,28 @@ export class ImpostorComponent {
   });
 
   constructor() {
+    effect(() => {
+      // Ronda con palabra nueva: se anuncia en cuanto llega (una vez por ronda) con la palabra o la categoria nueva.
+      const state = this.state();
+      const value = this.myRole() === 'impostor' ? this.secretCategory() : this.secretWord();
+
+      if (!state?.wordChanged || state.stage !== 'turns' || !value || this.announcedWordRound === state.wordRound) {
+        return;
+      }
+
+      this.announcedWordRound = state.wordRound;
+      untracked(() => {
+        this.wordAnnouncement.set({ impostor: this.myRole() === 'impostor', value });
+        this.audioService.playEffect('reveal');
+
+        if (this.announcementTimer) {
+          clearTimeout(this.announcementTimer);
+        }
+
+        this.announcementTimer = setTimeout(() => this.wordAnnouncement.set(null), 5000);
+      });
+    });
+
     effect(() => {
       const turnPlayerId = this.currentTurnPlayerId();
 

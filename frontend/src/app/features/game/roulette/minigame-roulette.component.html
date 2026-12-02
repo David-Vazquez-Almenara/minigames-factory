@@ -1,6 +1,6 @@
 <section class="roulette-screen" aria-label="Ruleta de minijuegos">
   <header class="roulette-header">
-    <p>Ronda {{ roulette()?.roundNumber }} de {{ match()?.totalRounds }}</p>
+    <p>{{ match()?.mode === 'bingo' ? 'Bingo · ¡Bola multicolor!' : 'Ronda ' + roulette()?.roundNumber + ' de ' + match()?.totalRounds }}</p>
     <h1>Ruleta de minijuegos</h1>
   </header>
 

@@ -46,6 +46,9 @@
     <main class="turn-panel" [class.my-turn-done]="myTurnDone() && !isMyTurn()">
       <header>
         <p>Ronda de palabras {{ state()?.wordRound }} de {{ state()?.maxRounds }}</p>
+        @if (state()?.wordChanged) {
+        <p class="new-word-badge">¡Palabra nueva! El impostor sigue siendo el mismo.</p>
+        }
         <h2>Orden de turnos</h2>
       </header>
 
@@ -96,6 +99,7 @@
       [paused]="hostPaused()"
       [wordRound]="state()?.wordRound || 1"
       [maxRounds]="state()?.maxRounds || 5"
+      [anonymous]="!!state()?.fullGame"
       [sending]="sending()"
       (vote)="castVote($event)"
     />
@@ -110,6 +114,7 @@
       [blankVoteAllowed]="state()?.blankVoteAllowed ?? true"
       [wordRound]="state()?.wordRound || 1"
       [maxRounds]="state()?.maxRounds || 5"
+      [anonymous]="!!state()?.fullGame"
       [revealedResult]="state()?.lastRoundResult || null"
     />
     }
@@ -138,6 +143,16 @@
       </div>
 
       <dl class="facts">
+        @if ((outcome.words || []).length > 1) {
+        <div class="wide-fact">
+          <dt>Palabras</dt>
+          <dd>
+            @for (entry of outcome.words; track $index) {
+            <span class="word-chip">{{ entry.word }} <small>({{ entry.category }})</small></span>
+            }
+          </dd>
+        </div>
+        } @else {
         <div>
           <dt>Palabra secreta</dt>
           <dd>{{ outcome.word }}</dd>
@@ -146,6 +161,7 @@
           <dt>Categoría</dt>
           <dd>{{ outcome.category }}</dd>
         </div>
+        }
         <div>
           <dt>Rondas jugadas</dt>
           <dd>{{ outcome.roundsPlayed }}</dd>
@@ -157,7 +173,8 @@
         {{ outcome.impostorName }} suma <b>20</b> por ganar + <b>10 × {{ outcome.extraRounds }}</b>
         {{ outcome.extraRounds === 1 ? 'ronda extra' : 'rondas extra' }} = <b class="total">{{ outcome.impostorPoints }} pts</b>
         } @else {
-        Los inocentes lo han descubierto: el impostor no suma puntos esta vez.
+        Lo han descubierto: cada inocente suma <b class="total">{{ outcome.innocentPoints }} pts</b>
+        y el impostor se queda sin puntos.
         }
       </p>
 
@@ -172,5 +189,16 @@
 
   @if (errorMessage()) {
   <p class="error-message" role="alert">{{ errorMessage() }}</p>
+  }
+
+  <!-- Juego propio: aviso grande al empezar una ronda con palabra nueva (al impostor, la categoria nueva). -->
+  @if (wordAnnouncement(); as announcement) {
+  <div class="word-announcement" role="alert" (click)="wordAnnouncement.set(null)">
+    <div class="announcement-card" [class.impostor]="announcement.impostor">
+      <p>¡Se ha cambiado la palabra!</p>
+      <span>{{ announcement.impostor ? 'La nueva categoría es' : 'La nueva palabra es' }}</span>
+      <strong>{{ announcement.value }}</strong>
+    </div>
+  </div>
   }
 </section>

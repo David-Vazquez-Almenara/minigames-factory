@@ -82,8 +82,19 @@ input[type='range'] {
   }
 }
 
-@media (max-width: 520px) {
+// Movil: el volumen se sube y baja con los botones del propio movil; aqui solo los botones de silenciar, en fila.
+@media (max-width: 720px) {
+  .volume-controls {
+    grid-auto-flow: column;
+    padding: 0;
+  }
+
   .volume-row {
-    grid-template-columns: auto 72px 22px;
+    grid-template-columns: auto;
+  }
+
+  input[type='range'],
+  .value {
+    display: none;
   }
 }

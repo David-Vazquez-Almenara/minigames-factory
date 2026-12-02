@@ -1,17 +1,19 @@
 ﻿import { Component, OnDestroy, computed, effect, inject, signal } from '@angular/core';
 import { GameTimerService } from '../../../core/services/game-timer.service';
 import { MatchService } from '../../../core/services/match.service';
+import { BingoComponent } from '../bingo/bingo.component';
 import { CountdownComponent } from '../countdown/countdown.component';
+import { EspanoladaComponent } from '../espanolada/espanolada.component';
 import { MatchFinishedComponent } from '../match-finished/match-finished.component';
 import { MinigameRouletteComponent } from '../roulette/minigame-roulette.component';
 import { ScoreboardComponent } from '../scoreboard/scoreboard.component';
 import { SpecialRoundComponent } from '../special-round/special-round.component';
 
-type GameView = 'countdown' | 'roulette' | 'special' | 'scoreboard' | 'finished';
+type GameView = 'countdown' | 'roulette' | 'special' | 'scoreboard' | 'finished' | 'bingo' | 'espanolada';
 
 @Component({
   selector: 'app-game-screen',
-  imports: [CountdownComponent, MatchFinishedComponent, MinigameRouletteComponent, ScoreboardComponent, SpecialRoundComponent],
+  imports: [BingoComponent, EspanoladaComponent, CountdownComponent, MatchFinishedComponent, MinigameRouletteComponent, ScoreboardComponent, SpecialRoundComponent],
   templateUrl: './game-screen.component.html',
   styleUrl: './game-screen.component.scss',
 })
@@ -32,6 +34,10 @@ export class GameScreenComponent implements OnDestroy {
         return 'scoreboard';
       case 'finished':
         return 'finished';
+      case 'bingo':
+        return 'bingo';
+      case 'espanolada':
+        return 'espanolada';
       default:
         return 'countdown';
     }

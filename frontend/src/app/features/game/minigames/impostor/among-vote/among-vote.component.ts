@@ -34,8 +34,10 @@ export class AmongVoteComponent {
   readonly timer = inject(GameTimerService).countdown(() => this.voteEndsAt(), { paused: () => this.paused(), beep: true });
   readonly hasVoted = computed(() => this.votedPlayerIds().includes(this.currentPlayerId()));
   readonly locked = computed(() => !this.canVote() || this.hasVoted() || this.sending() || Boolean(this.revealedResult()));
+  /** Votos anonimos (juego propio): en el recuento solo se ve cuantos tiene cada uno, todos grises. */
+  readonly anonymous = input(false);
   readonly votersByTarget = computed(() => {
-    const byTarget = new Map<string, string[]>();
+    const byTarget = new Map<string, Array<string | null>>();
 
     for (const entry of this.revealedResult()?.votes || []) {
       byTarget.set(entry.targetId, [...(byTarget.get(entry.targetId) || []), entry.voterId]);
@@ -73,6 +75,6 @@ export class AmongVoteComponent {
   }
 
   voterColors(targetId: string): string[] {
-    return (this.votersByTarget().get(targetId) || []).map((voterId) => this.colorById().get(voterId) || 'gray');
+    return (this.votersByTarget().get(targetId) || []).map((voterId) => (voterId && this.colorById().get(voterId)) || 'gray');
   }
 }

@@ -1,0 +1,417 @@
+// Pantalla completa: el bombo en el centro, los cartones alrededor y el HUD arriba.
+:host {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  color: #111;
+}
+
+.bingo {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  background:
+    radial-gradient(ellipse at 50% 35%, rgba(255, 255, 255, 0.55), transparent 60%),
+    linear-gradient(180deg, #ffe3f1 0%, #e5dcff 100%);
+  user-select: none;
+}
+
+/* --------------------------------- Centro -------------------------------- */
+
+.stage-column {
+  position: absolute;
+  top: 56px;
+  bottom: 0;
+  left: 50%;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto minmax(120px, 30%);
+  transform: translateX(-50%);
+}
+
+.scene-host {
+  position: relative;
+  min-height: 0;
+
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+}
+
+.drawn-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 6px;
+
+  small {
+    margin-left: 4px;
+    font-weight: 900;
+  }
+}
+
+.drawn-ball {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  font-size: 0.8rem;
+  font-weight: 900;
+  background-color: #fff;
+  border: 2px solid #000;
+  border-radius: 50%;
+}
+
+.miis {
+  min-height: 0;
+}
+
+/* ---------------------------------- HUD ---------------------------------- */
+
+.hud {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.title-pill {
+  padding: 6px 14px;
+  font-weight: 900;
+  white-space: nowrap;
+  background-color: #fff0a8;
+  border: 3px solid #000;
+  border-radius: 999px;
+  box-shadow: 0 3px 0 #000;
+}
+
+/* ------------------------------- Cartones -------------------------------- */
+
+.board {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 4px;
+  padding: 6px;
+  container-type: inline-size;
+  background-color: var(--board-color);
+  border: 3px solid #000;
+  border-radius: 14px;
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.6);
+  transform: translate(-50%, -50%);
+  transition:
+    left 450ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    top 450ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 450ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  &.mine {
+    outline: 3px dashed rgba(0, 0, 0, 0.55);
+    outline-offset: 3px;
+  }
+
+  &.focused {
+    z-index: 6;
+    box-shadow: 0 10px 0 rgba(0, 0, 0, 0.6), 0 0 0 6px rgba(255, 255, 255, 0.7);
+  }
+
+  &.winner {
+    animation: winner-glow 900ms ease-in-out infinite alternate;
+  }
+
+  // Camiseta oscura: textos de la cabecera y del aviso en blanco.
+  &.dark .board-head,
+  &.dark .board-hint {
+    color: #fff;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  }
+}
+
+.board-head {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 6px;
+  min-width: 0;
+
+  strong {
+    overflow: hidden;
+    font-size: clamp(0.65rem, 7cqw, 1.05rem);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lines {
+    grid-column: 1 / -1;
+    font-size: clamp(0.55rem, 5.2cqw, 0.85rem);
+    font-weight: 800;
+  }
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+}
+
+.cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  padding: 0;
+  font: inherit;
+  font-size: clamp(0.6rem, 9cqw, 1.7rem);
+  font-weight: 900;
+  color: #111;
+  background-color: #fffdf7;
+  border: 2px solid #000;
+  border-radius: 8px;
+
+  &:disabled {
+    cursor: default;
+  }
+
+  &.marked {
+    color: rgba(0, 0, 0, 0.45);
+    background-color: #ffe0e0;
+
+    // Sello de tachado.
+    &::after {
+      position: absolute;
+      inset: 12%;
+      content: '';
+      border: 4px solid rgba(229, 57, 53, 0.85);
+      border-radius: 50%;
+      animation: stamp 250ms ease-out both;
+    }
+  }
+
+  &.hot {
+    background-color: #fff176;
+    animation: hot-pulse 600ms ease-in-out infinite alternate;
+  }
+
+  &.pickable {
+    cursor: pointer;
+    background-color: #e8f5e9;
+
+    &:hover {
+      background-color: #c8e6c9;
+    }
+  }
+}
+
+.board.focused .cell.hot {
+  cursor: pointer;
+}
+
+.board-hint {
+  margin: 2px 0 0;
+  font-size: clamp(0.75rem, 4.5cqw, 1rem);
+  font-weight: 900;
+  text-align: center;
+}
+
+.focus-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background-color: rgba(0, 0, 0, 0.35);
+  animation: fade-in 250ms ease both;
+}
+
+/* ------------------------- Eleccion, avisos, final ----------------------- */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  padding: 70px 12px 16px;
+  overflow-y: auto;
+  background-color: rgba(0, 0, 0, 0.35);
+}
+
+.choose-card,
+.results-card {
+  display: grid;
+  gap: 8px;
+  width: min(560px, 100%);
+  padding: 16px;
+  text-align: center;
+  background-color: #fff7ec;
+  border: 4px solid #000;
+  border-radius: 20px;
+  box-shadow: 0 6px 0 #000;
+
+  h2,
+  p {
+    margin: 0;
+  }
+}
+
+.options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.option {
+  padding: 8px;
+  font: inherit;
+  cursor: pointer;
+  background-color: var(--board-color);
+  border: 3px solid #000;
+  border-radius: 14px;
+  transition: transform 120ms ease;
+  container-type: inline-size;
+
+  &:hover:not(:disabled) {
+    transform: translateY(-3px);
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+
+  &.chosen {
+    opacity: 1;
+    box-shadow: 0 0 0 5px #2e7d32;
+  }
+
+  .cell {
+    font-size: clamp(0.6rem, 9cqw, 1.2rem);
+  }
+}
+
+.toast {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  z-index: 8;
+  padding: 10px 22px;
+  font-size: clamp(1.1rem, 3.4vw, 1.8rem);
+  font-weight: 1000;
+  white-space: nowrap;
+  background-color: #fff176;
+  border: 3px solid #000;
+  border-radius: 999px;
+  box-shadow: 0 4px 0 #000;
+  transform: translateX(-50%);
+  animation: pop-in 320ms cubic-bezier(0.18, 0.88, 0.3, 1.4) both;
+  pointer-events: none;
+}
+
+.results-card {
+  h2 {
+    font-size: 2rem;
+  }
+
+  .hint {
+    font-size: 0.8rem;
+  }
+
+  ol {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: auto 1fr auto auto;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    text-align: left;
+    background-color: #fff;
+    border: 2px solid #000;
+    border-radius: 12px;
+
+    &.mine {
+      background-color: #ffe9c7;
+    }
+
+    &.winner {
+      background-color: #fff176;
+    }
+  }
+
+  .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .what {
+    font-size: 0.85rem;
+    font-weight: 800;
+  }
+
+  .points {
+    font-weight: 900;
+    color: #2e7d32;
+  }
+}
+
+// Movil: el bombo ocupa la franja de arriba (alto fijado desde el componente) y no hay personajes.
+.bingo.mobile .stage-column {
+  bottom: auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+@media (max-width: 720px) {
+  .drawn-ball {
+    width: 22px;
+    height: 22px;
+    font-size: 0.65rem;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.6);
+  }
+}
+
+@keyframes stamp {
+  from {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+@keyframes hot-pulse {
+  to {
+    background-color: #ffca28;
+  }
+}
+
+@keyframes winner-glow {
+  to {
+    box-shadow: 0 4px 0 rgba(0, 0, 0, 0.6), 0 0 22px 8px #ffd54f;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}

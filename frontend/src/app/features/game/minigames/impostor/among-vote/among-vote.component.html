@@ -2,6 +2,9 @@
   <div class="glass">
     <header class="tablet-header">
       <h2>¿Quién es el impostor?</h2>
+      @if (anonymous()) {
+      <span class="round-badge anonymous-badge">Votos anónimos</span>
+      }
       <span class="round-badge">Ronda {{ wordRound() }}/{{ maxRounds() }}</span>
     </header>
 
@@ -37,7 +40,7 @@
           @if (revealedResult()) {
           <span class="vote-chips">
             @for (color of voterColors(participant.id); track $index) {
-            <app-crewmate class="vote-chip" [color]="color" [size]="18" [style.animation-delay.ms]="$index * 220" />
+            <app-crewmate class="vote-chip" [class.anonymous]="anonymous()" [color]="color" [size]="18" [style.animation-delay.ms]="$index * 220" />
             }
           </span>
           } @else if (!participant.active) {
@@ -78,7 +81,7 @@
           @if (revealedResult()) {
           <span class="vote-chips skip-chips">
             @for (color of voterColors('skip'); track $index) {
-            <app-crewmate class="vote-chip" [color]="color" [size]="18" [style.animation-delay.ms]="$index * 220" />
+            <app-crewmate class="vote-chip" [class.anonymous]="anonymous()" [color]="color" [size]="18" [style.animation-delay.ms]="$index * 220" />
             }
           </span>
           }

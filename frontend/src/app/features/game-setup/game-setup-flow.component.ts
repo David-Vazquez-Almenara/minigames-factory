@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { Component, OnInit, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import {
   CreateRoomSettings,
+  GameMode,
   LobbyPlayer,
   LobbyState,
   SocketService,
@@ -13,7 +14,10 @@ import { MiiStageComponent, MiiStagePlayer } from '../../shared/components/mii-s
 import { PlayerAvatarComponent } from '../../shared/components/player-avatar/player-avatar.component';
 
 type SetupMode = 'create' | 'join';
-type FlowStep = 'name' | 'create-settings' | 'join-code' | 'lobby';
+// Al crear: nombre -> tipo de partida (minijuegos o un juego propio) -> sus opciones -> lobby.
+type FlowStep = 'name' | 'mode-select' | 'create-settings' | 'game-settings' | 'join-code' | 'lobby';
+/** Jugadores minimos de El Impostor como juego propio. */
+const IMPOSTOR_MIN_PLAYERS = 3;
 
 const PLAYER_NAME_KEY = 'quien-soy-online-player-name';
 const PLAYER_AVATAR_KEY = 'quien-soy-online-player-avatar';
@@ -51,21 +55,31 @@ export class GameSetupFlowComponent implements OnInit {
   readonly minigameCatalog = this.socketService.minigameCatalog;
 
   readonly settings = signal<CreateRoomSettings>({
+    mode: 'minigames',
     rounds: 5,
     enabledMinigames: [],
   });
 
+  /** Juego propio de El Impostor (partida entera de El Impostor, sin ruleta). */
+  readonly impostorMode = computed(() => this.settings().mode === 'impostor');
+  /** Juego propio de Bingo (los minijuegos elegidos salen con la bola multicolor). */
+  readonly bingoMode = computed(() => this.settings().mode === 'bingo');
+  /** Juego propio Españolada (en los menus se llama Monopoly). */
+  readonly monopolyMode = computed(() => this.settings().mode === 'monopoly');
+  readonly impostorMinPlayers = IMPOSTOR_MIN_PLAYERS;
+  readonly impostorImage = computed(() => this.minigameCatalog().find((minigame) => minigame.id === 'impostor')?.image || 'assets/minigames/impostor.png');
   readonly enabledMinigameCount = computed(() => this.resolvedEnabledMinigames().length);
   readonly allMinigamesEnabled = computed(() => this.minigameCatalog().length > 0 && this.minigameCatalog().every((minigame) => this.isMinigameEnabled(minigame.id)));
   readonly canContinueCreate = computed(
-    () => !this.loading() && (this.enabledMinigameCount() > 0 || !this.minigameCatalog().length),
+    () => !this.loading() && (this.impostorMode() || this.enabledMinigameCount() > 0 || !this.minigameCatalog().length),
   );
   readonly currentPlayerId = this.socketService.playerId;
   readonly isHost = computed(() => this.socketService.isCurrentPlayerHost(this.lobby()));
   readonly canStartGame = computed(() => {
     const lobby = this.lobby();
+    const minimum = lobby?.settings.mode === 'impostor' ? IMPOSTOR_MIN_PLAYERS : 2;
 
-    if (!lobby || !this.isHost() || lobby.players.length < 2) {
+    if (!lobby || !this.isHost() || lobby.players.length < minimum || (lobby.settings.mode === 'monopoly' && lobby.players.length > 8)) {
       return false;
     }
 
@@ -85,7 +99,18 @@ export class GameSetupFlowComponent implements OnInit {
   });
   readonly lockedMinigames = computed(() => {
     const playerCount = this.lobby()?.players.length || 0;
+
+    // Los juegos propios sin minijuegos no tienen nada que avisar aqui.
+    if (this.lobby()?.settings.mode === 'impostor' || this.lobby()?.settings.mode === 'monopoly') {
+      return [];
+    }
+
     return this.minigameCatalog().filter((minigame) => this.isMinigameEnabled(minigame.id) && minigame.minPlayers > playerCount);
+  });
+  /** Juego propio de El Impostor con menos jugadores de los necesarios. */
+  readonly impostorMissingPlayers = computed(() => {
+    const lobby = this.lobby();
+    return lobby?.settings.mode === 'impostor' ? Math.max(0, IMPOSTOR_MIN_PLAYERS - lobby.players.length) : 0;
   });
 
   readonly title = computed(() => {
@@ -93,7 +118,11 @@ export class GameSetupFlowComponent implements OnInit {
       return this.mode() === 'create' ? 'Crear partida' : 'Unirse a partida';
     }
 
-    if (this.step() === 'create-settings') {
+    if (this.step() === 'mode-select') {
+      return 'Elegir juego';
+    }
+
+    if (this.step() === 'create-settings' || this.step() === 'game-settings') {
       return 'Configurar partida';
     }
 
@@ -196,25 +225,23 @@ export class GameSetupFlowComponent implements OnInit {
       return;
     }
 
+    // La foto es opcional: sin ella, el servidor le pone una de las caras del crupier.
     const avatarUrl = this.avatarUrl().trim();
 
-    if (!avatarUrl) {
-      this.errorMessage.set('La foto de perfil es obligatoria: pega la URL de una imagen.');
-      return;
-    }
-
-    if (!/^https?:\/\/\S+$/i.test(avatarUrl)) {
+    if (avatarUrl && !/^https?:\/\/\S+$/i.test(avatarUrl)) {
       this.errorMessage.set('La imagen debe ser una URL que empiece por http:// o https://');
       return;
     }
 
-    this.loading.set(true);
-    const loads = await this.imageLoads(avatarUrl);
-    this.loading.set(false);
+    if (avatarUrl) {
+      this.loading.set(true);
+      const loads = await this.imageLoads(avatarUrl);
+      this.loading.set(false);
 
-    if (!loads) {
-      this.errorMessage.set('No se pudo cargar esa imagen. Prueba con otra URL.');
-      return;
+      if (!loads) {
+        this.errorMessage.set('No se pudo cargar esa imagen. Prueba con otra URL o déjalo vacío.');
+        return;
+      }
     }
 
     localStorage.setItem(PLAYER_NAME_KEY, name);
@@ -226,7 +253,19 @@ export class GameSetupFlowComponent implements OnInit {
       return;
     }
 
-    this.step.set(this.mode() === 'create' ? 'create-settings' : 'join-code');
+    this.step.set(this.mode() === 'create' ? 'mode-select' : 'join-code');
+  }
+
+  /** Tipo de partida elegido al crear: la ruleta de minijuegos o un juego propio. */
+  chooseMode(mode: GameMode): void {
+    this.patchSettings({ mode });
+    this.errorMessage.set('');
+    this.step.set(mode === 'minigames' ? 'create-settings' : 'game-settings');
+  }
+
+  backToModeSelect(): void {
+    this.errorMessage.set('');
+    this.step.set('mode-select');
   }
 
   updatePlayerName(value: string): void {

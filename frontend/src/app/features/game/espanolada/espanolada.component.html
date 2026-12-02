@@ -1,0 +1,400 @@
+<section class="espanolada" aria-label="Españolada">
+  <div class="scene-host" #sceneHost>
+    <canvas #canvas aria-hidden="true"></canvas>
+    <!-- Numeros de los dados: se colocan en cada fotograma encima de cada dado y se juntan en la suma. -->
+    <span class="dice-number" #diceA></span>
+    <span class="dice-number" #diceB></span>
+    <span class="dice-number sum" #diceSum></span>
+  </div>
+
+  <!-- Minimapa abajo a la izquierda: donde esta cada jugador. -->
+  <canvas class="minimap" #minimap aria-label="Minimapa del tablero"></canvas>
+
+  @if (state(); as game) {
+  <!-- Arriba: de quien es el turno y, a la derecha, mi dinero. -->
+  <header class="turn-banner" [class.mine]="isMyTurn()">
+    @if (game.winnerId) {
+    <span>🏆 Gana {{ playerName(game.winnerId) }}</span>
+    } @else if (turn(); as current) {
+    <span>{{ isMyTurn() ? '¡Te toca!' : 'Turno de ' + turnName() }}</span>
+    }
+  </header>
+
+  @if (me(); as mine) {
+  <div class="money" [class.broke]="mine.bankrupt">
+    <span>{{ mine.bankrupt ? 'En bancarrota' : 'Tu dinero' }}</span>
+    <strong>{{ mine.money.toLocaleString('es-ES') }} €</strong>
+  </div>
+  }
+
+  <!-- Derecha: jugadores con sus tarjetas en miniatura (al pulsar, en grande). -->
+  <aside class="players">
+    @for (player of players(); track player.playerId) {
+    <button type="button" class="player-row" [class.turn]="player.turn" [class.out]="player.bankrupt" [style.--shirt]="player.shirt"
+      (click)="openPlayer(player.playerId)">
+      <span class="player-head">
+        <app-player-avatar [avatarUrl]="player.avatarUrl" [name]="player.name" [color]="player.colorId" [size]="26" />
+        <b>{{ player.name }}{{ player.mine ? ' (tú)' : '' }}</b>
+        <small>{{ player.bankrupt ? '💀' : player.money.toLocaleString('es-ES') + ' €' }}{{ player.inJail ? ' · 🚔' : '' }}</small>
+      </span>
+      <span class="mini-cards">
+        @for (card of player.cards; track card.index) {
+        <i [class.mortgaged]="card.mortgaged" [style.background-color]="card.color" [title]="card.name + ' · cobra ' + card.rent"></i>
+        }
+      </span>
+    </button>
+    }
+  </aside>
+
+  <!-- Izquierda (enfrente de los jugadores): lo que puedo hacer en mi turno antes de tirar (25 s). -->
+  @if (canRoll()) {
+  <div class="turn-panel">
+    @if (me()?.inJail) {
+    <p class="panel-note">Estás en Soto del Real: saca dobles, paga o usa tu carta.</p>
+    <button type="button" class="secondary" [disabled]="sending() || (me()?.money || 0) < game.jailFine" (click)="act('jail-pay')">🔓 Pagar {{ game.jailFine }} €</button>
+    @if ((me()?.jailCards || 0) > 0) {
+    <button type="button" class="secondary" [disabled]="sending()" (click)="act('jail-card')">🗝️ Usar carta</button>
+    }
+    }
+    <button type="button" class="secondary" [disabled]="sending() || !rivals().length" (click)="openTrade()">🤝 Negociar</button>
+    <button type="button" class="roll-button" [disabled]="sending()" (click)="act('roll')">
+      🎲 Tirar dados <small>Espacio · {{ secondsLeft() }}s</small>
+    </button>
+    @if (myCells().length) {
+    <p class="panel-hint">Pulsa una de tus cartas para vender casas o hipotecar.</p>
+    }
+  </div>
+  } @else if (inDebt(); as debt) {
+  <div class="turn-panel debt">
+    <p class="panel-note">💸 Debes <b>{{ debt.total }} €</b> y no te llega.</p>
+    <p class="panel-hint">Pulsa tus cartas para vender casas o hipotecar. Si no, a los {{ secondsLeft() }}s se malvende solo.</p>
+  </div>
+  } @else if (isMyTurn() && turn()?.stage === 'roll' && tradePending()) {
+  <div class="turn-panel">
+    <p class="panel-note">Esperando respuesta al trato…</p>
+  </div>
+  }
+
+  @if (errorText()) {
+  <p class="error-toast" role="alert">{{ errorText() }}</p>
+  }
+
+  <!-- Comprar o no (15 s). -->
+  @if (offerCell(); as cell) {
+  <div class="overlay">
+    <section class="offer">
+      <h2>{{ isMyTurn() ? '¿Lo compras?' : turnName() + ' está pensando…' }}</h2>
+      <ng-container *ngTemplateOutlet="deed; context: { $implicit: cell, big: true }" />
+      @if (isMyTurn()) {
+      <div class="action-row">
+        <button type="button" class="buy" [disabled]="sending()" (click)="act('buy')">Comprar por {{ cell.price }} €</button>
+        <button type="button" class="secondary" [disabled]="sending()" (click)="act('pass')">No comprar</button>
+      </div>
+      }
+      <small class="countdown">{{ secondsLeft() }}s</small>
+    </section>
+  </div>
+  }
+
+  <!-- Poner casa: ha caido en una calle suya con el grupo completo (15 s). -->
+  @if (houseCell(); as cell) {
+  <div class="overlay">
+    <section class="offer">
+      <h2>{{ isMyTurn() ? (cell.houses === 4 ? '¿Levantas un hotel?' : '¿Pones una casa?') : turnName() + ' está pensando si construir…' }}</h2>
+      <ng-container *ngTemplateOutlet="deed; context: { $implicit: cell, big: true }" />
+      @if (isMyTurn()) {
+      <div class="action-row">
+        <button type="button" class="buy" [disabled]="sending()" (click)="act('house-buy')">
+          {{ cell.houses === 4 ? '🏨 Hotel' : '🏠 Casa' }} por {{ cell.houseCost }} €
+        </button>
+        <button type="button" class="secondary" [disabled]="sending()" (click)="act('house-pass')">No construir</button>
+      </div>
+      }
+      <small class="countdown">{{ secondsLeft() }}s</small>
+    </section>
+  </div>
+  }
+
+  <!-- Preparar una negociacion (solo lo ve el del turno hasta que la envia). -->
+  @if (composing()) {
+  <div class="overlay dark">
+    <section class="trade-composer">
+      <header class="trade-title">
+        <h2>🤝 Negociar</h2>
+        <small class="countdown">{{ secondsLeft() }}s</small>
+      </header>
+
+      <div class="trade-targets">
+        @for (rival of rivals(); track rival.playerId) {
+        <button type="button" class="trade-target" [class.selected]="rival.playerId === tradeTargetId()" [style.--shirt]="rival.shirt"
+          (click)="chooseTarget(rival.playerId)">
+          <app-player-avatar [avatarUrl]="rival.avatarUrl" [name]="rival.name" [color]="rival.colorId" [size]="34" />
+          <b>{{ rival.name }}</b>
+        </button>
+        }
+      </div>
+
+      @if (tradeTarget(); as target) {
+      <div class="trade-columns">
+        <ng-container *ngTemplateOutlet="tradeSideEditor; context: { side: 'give', title: 'Tú das', cells: myCells(), money: giveMoney(), maxMoney: me()?.money || 0, jail: giveJail(), maxJail: me()?.jailCards || 0 }" />
+        <span class="trade-arrows" aria-hidden="true">⇄</span>
+        <ng-container *ngTemplateOutlet="tradeSideEditor; context: { side: 'get', title: target.name + ' te da', cells: tradeTargetCells(), money: getMoney(), maxMoney: target.money, jail: getJail(), maxJail: target.jailCards }" />
+      </div>
+      <p class="panel-hint">Puede ser un regalo: deja vacío un lado. Las calles con casas solo van con su grupo entero.</p>
+      } @else {
+      <p class="panel-hint">Elige con quién quieres negociar.</p>
+      }
+
+      <div class="action-row">
+        <button type="button" class="buy" [disabled]="sending() || !tradeTarget() || tradeEmpty()" (click)="sendTrade()">Enviar oferta</button>
+        <button type="button" class="secondary" [disabled]="sending()" (click)="closeTrade()">Cerrar</button>
+      </div>
+    </section>
+  </div>
+  }
+
+  <!-- Trato enviado: lo ven todos; solo deciden los dos que negocian. -->
+  @if (trade(); as deal) {
+  <div class="overlay">
+    <section class="trade-public" [class.done]="deal.status !== 'pending'">
+      <h2>{{ playerName(deal.fromId) }} ⇄ {{ playerName(deal.toId) }}</h2>
+      <div class="trade-columns">
+        <ng-container *ngTemplateOutlet="tradeSideView; context: { title: playerName(deal.fromId) + ' da', side: deal.give }" />
+        <span class="trade-arrows" aria-hidden="true">⇄</span>
+        <ng-container *ngTemplateOutlet="tradeSideView; context: { title: playerName(deal.toId) + ' da', side: deal.get }" />
+      </div>
+      @if (deal.status === 'pending') {
+      @if (deal.toId === currentPlayerId) {
+      <div class="action-row">
+        <button type="button" class="buy" [disabled]="sending()" (click)="act('trade-accept')">Aceptar</button>
+        <button type="button" class="secondary" [disabled]="sending()" (click)="act('trade-reject')">Rechazar</button>
+      </div>
+      } @else if (deal.fromId === currentPlayerId) {
+      <div class="action-row">
+        <button type="button" class="secondary" [disabled]="sending()" (click)="act('trade-cancel')">Cancelar oferta</button>
+      </div>
+      } @else {
+      <p class="panel-hint">{{ playerName(deal.toId) }} está decidiendo…</p>
+      }
+      <small class="countdown">{{ tradeSeconds() }}s</small>
+      } @else {
+      <strong class="trade-status" [class.ok]="deal.status === 'accepted'">{{ tradeStatusText(deal.status) }}</strong>
+      }
+    </section>
+  </div>
+  }
+
+  <!-- Carta de Suerte o Caja B (la ven todos). -->
+  @if (cardShown(); as card) {
+  <div class="overlay">
+    <section class="chance-card" [class.community]="card.deck === 'community'">
+      <span class="deck">{{ card.deck === 'chance' ? '❓ SUERTE' : '💼 CAJA B' }}</span>
+      <p>{{ card.text }}</p>
+      <small>{{ turnName() }} · {{ secondsLeft() }}s</small>
+      @if (isMyTurn()) {
+      <button type="button" class="secondary" [disabled]="sending()" (click)="act('card-close')">Cerrar</button>
+      }
+    </section>
+  </div>
+  }
+
+  <!-- Abajo: mis tarjetas en abanico (se levantan al pasar el raton; al pulsar, en grande). -->
+  @if (myCells().length) {
+  <div class="hand">
+    @for (cell of myCells(); track cell.index; let index = $index, count = $count) {
+    <button type="button" class="hand-card" [class.raise]="inDebt() && (canSellHouse(cell) || canMortgage(cell))" [style.--fan]="fanAngle(index, count) + 'deg'"
+      (click)="zoom(cell.index)">
+      <ng-container *ngTemplateOutlet="deed; context: { $implicit: cell, big: false }" />
+    </button>
+    }
+  </div>
+  }
+
+  <!-- Abajo a la derecha: cartas especiales (salir de la carcel). -->
+  @if ((me()?.jailCards || 0) > 0) {
+  <button type="button" class="special-cards" (click)="showJailCards.set(true)">
+    @for (card of jailCardList(); track $index) {
+    <span class="special-card">🗝️<small>Sal de la cárcel</small></span>
+    }
+  </button>
+  }
+
+  <!-- Tarjeta en grande. -->
+  @if (zoomed(); as cell) {
+  <div class="overlay dark" (click)="closeZoom()" (mousemove)="tilt($event, tiltCard)">
+    <div class="zoom-wrap" (click)="$event.stopPropagation()">
+      <div class="tilt" #tiltCard>
+        <ng-container *ngTemplateOutlet="deed; context: { $implicit: cell, big: true }" />
+        <span class="glare" aria-hidden="true"></span>
+      </div>
+      <div class="action-row">
+        @if (canSellHouse(cell)) {
+        <button type="button" class="secondary" [disabled]="sending()" (click)="manage('sell-house', cell.index, $event)">
+          Vender {{ cell.houses === 5 ? 'hotel' : 'casa' }} (+{{ (cell.houseCost || 0) / 2 }} €)
+        </button>
+        }
+        @if (canMortgage(cell)) {
+        <button type="button" class="secondary" [disabled]="sending()" (click)="manage('mortgage', cell.index, $event)">Hipotecar (+{{ mortgageValue(cell) }} €)</button>
+        }
+        @if (canUnmortgage(cell)) {
+        <button type="button" class="buy" [disabled]="sending() || (me()?.money || 0) < unmortgageCost(cell)" (click)="manage('unmortgage', cell.index, $event)">
+          Levantar hipoteca (−{{ unmortgageCost(cell) }} €)
+        </button>
+        }
+        <button type="button" class="secondary" (click)="closeZoom()">Cerrar</button>
+      </div>
+      @if (cell.ownerId === currentPlayerId && cell.kind === 'property' && !canMortgage(cell) && !cell.mortgaged && canManage()) {
+      <p class="panel-hint light">Para hipotecar, primero vende las casas de su grupo.</p>
+      }
+    </div>
+  </div>
+  }
+
+  @if (showJailCards()) {
+  <div class="overlay dark" (click)="showJailCards.set(false)">
+    <section class="chance-card community">
+      <span class="deck">🗝️ SAL DE LA CÁRCEL</span>
+      <p>Úsala cuando estés en Soto del Real (antes de tirar). Un juez amigo siempre viene bien.</p>
+    </section>
+  </div>
+  }
+
+  <!-- Jugador en grande: foto, nombre y todas sus tarjetas. -->
+  @if (selectedPlayer(); as player) {
+  <div class="overlay dark" (click)="closePlayer()">
+    <section class="player-card" (click)="$event.stopPropagation()" [style.--shirt]="player.shirt">
+      <header>
+        <app-player-avatar [avatarUrl]="player.avatarUrl" [name]="player.name" [color]="player.colorId" [size]="64" />
+        <div>
+          <h2>{{ player.name }}{{ player.mine ? ' (tú)' : '' }}</h2>
+          <p>{{ player.bankrupt ? 'En bancarrota 💀' : player.money.toLocaleString('es-ES') + ' €' }}{{ player.jailCards ? ' · 🗝️×' + player.jailCards : '' }}</p>
+        </div>
+      </header>
+      <div class="player-deeds">
+        @for (card of player.cards; track card.index) {
+        <button type="button" class="mini-deed" [class.mortgaged]="card.mortgaged" [style.--deed-color]="card.color" (click)="closePlayer(); zoom(card.index)">
+          <b>{{ card.name }}</b>
+          <small>{{ card.mortgaged ? '🔒 Hipotecada' : houseLabel(card.houses) }}</small>
+          <small class="rent-now">Cobra: {{ card.rent }}</small>
+        </button>
+        } @empty {
+        <p class="empty">Aún no tiene nada. Ni un piso de protección oficial.</p>
+        }
+      </div>
+    </section>
+  </div>
+  }
+
+  <!-- Final. -->
+  @if (game.winnerId && results().length) {
+  <div class="overlay">
+    <section class="results">
+      <h2>🏆 {{ playerName(game.winnerId) }} gana la Españolada</h2>
+      <ol>
+        @for (row of results(); track row.playerId) {
+        <li [class.mine]="row.mine">
+          <span>{{ row.position }}º</span>
+          <app-player-avatar [avatarUrl]="row.avatarUrl" [name]="row.playerName" [color]="row.colorId" [size]="28" />
+          <b>{{ row.playerName }}</b>
+          <span class="points">+{{ row.points }}</span>
+        </li>
+        }
+      </ol>
+    </section>
+  </div>
+  }
+  }
+</section>
+
+<!-- Escritura de una casilla (como las tarjetas del Monopoly): franja de color, nombre y alquileres. -->
+<ng-template #deed let-cell let-big="big">
+  <article class="deed" [class.big]="big" [class.mortgaged]="cell.mortgaged" [style.--deed-color]="cellColor(cell)">
+    @if (cell.mortgaged) {
+    <span class="mortgage-stamp">HIPOTECADA</span>
+    }
+    <header>
+      <small>{{ cell.kind === 'station' ? 'EMBLEMÁTICO' : cell.kind === 'utility' ? 'SERVICIO' : 'TÍTULO DE PROPIEDAD' }}</small>
+      <b>{{ cell.name }}</b>
+    </header>
+    <ul>
+      @for (row of rentRows(cell); track row.label) {
+      <li [class.current]="row.current"><span>{{ row.label }}</span><span>{{ row.value }}</span></li>
+      }
+    </ul>
+    @if (currentRent(cell); as rent) {
+    <p class="rent-now">Si caen ahora: <b>{{ rent }}</b></p>
+    }
+    <footer>
+      @if (cell.kind === 'property') {
+      <span>Casa: {{ cell.houseCost }} €</span>
+      }
+      <span>Precio: {{ cell.price }} €</span>
+      @if (cell.houses) {
+      <span class="houses">{{ houseLabel(cell.houses) }}</span>
+      }
+    </footer>
+  </article>
+</ng-template>
+
+<!-- Un lado de la negociacion que estoy preparando: calles (pulsar para meter o sacar), dinero y cartas de carcel. -->
+<ng-template #tradeSideEditor let-side="side" let-title="title" let-cells="cells" let-money="money" let-maxMoney="maxMoney" let-jail="jail" let-maxJail="maxJail">
+  <div class="trade-side">
+    <h3>{{ title }}</h3>
+    <div class="trade-cells">
+      @for (cell of cells; track cell.index) {
+      <button type="button" class="trade-cell" [class.selected]="(side === 'give' ? tradeGive() : tradeGet()).includes(cell.index)"
+        [class.locked]="tradeCellLocked(side, cell)" [style.--deed-color]="cellColor(cell)"
+        [title]="tradeCellLocked(side, cell) ? 'Tiene casas: para venderla tienes que meter todo el grupo de color en la oferta (al pulsar se mete entero).' : cell.name"
+        (click)="toggleTradeCell(side, cell)">
+        <b>{{ cell.name }}</b>
+        <small>{{ cell.mortgaged ? '🔒 Hipotecada' : houseLabel(cell.houses) || (cell.price + ' €') }}</small>
+        @if (tradeCellLocked(side, cell)) {
+        <span class="lock" aria-hidden="true">🔒 Grupo entero</span>
+        }
+      </button>
+      } @empty {
+      <p class="panel-hint">Sin calles.</p>
+      }
+    </div>
+    <div class="trade-money">
+      <span>💶</span>
+      <button type="button" class="step" (click)="stepMoney(side, -50)">−</button>
+      <input type="number" min="0" [max]="maxMoney" step="10" [value]="money" (input)="setMoney(side, $any($event.target).value)" />
+      <button type="button" class="step" (click)="stepMoney(side, 50)">+</button>
+      <small>de {{ maxMoney }} €</small>
+    </div>
+    @if (maxJail) {
+    <div class="trade-money">
+      <span>🗝️</span>
+      <button type="button" class="step" (click)="stepJail(side, -1)">−</button>
+      <b>{{ jail }}</b>
+      <button type="button" class="step" (click)="stepJail(side, 1)">+</button>
+      <small>de {{ maxJail }} cartas</small>
+    </div>
+    }
+  </div>
+</ng-template>
+
+<!-- Un lado de un trato enviado (lo ven todos). -->
+<ng-template #tradeSideView let-title="title" let-side="side">
+  <div class="trade-side">
+    <h3>{{ title }}</h3>
+    <div class="trade-cells">
+      @for (cell of cellsOf(side.cells); track cell.index) {
+      <span class="trade-cell selected" [style.--deed-color]="cellColor(cell)">
+        <b>{{ cell.name }}</b>
+        <small>{{ cell.mortgaged ? '🔒 Hipotecada' : houseLabel(cell.houses) || (cell.price + ' €') }}</small>
+      </span>
+      }
+    </div>
+    @if (side.money) {
+    <p class="trade-amount">💶 {{ side.money.toLocaleString('es-ES') }} €</p>
+    }
+    @if (side.jailCards) {
+    <p class="trade-amount">🗝️ × {{ side.jailCards }}</p>
+    }
+    @if (!side.cells.length && !side.money && !side.jailCards) {
+    <p class="panel-hint">Nada (es un regalo)</p>
+    }
+  </div>
+</ng-template>

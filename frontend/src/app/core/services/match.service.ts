@@ -37,8 +37,12 @@ export class MatchService {
   readonly totalPlayers = computed(() => this.match()?.totalPlayers || 0);
   readonly hostPaused = computed(() => Boolean(this.match()?.hostPaused));
   readonly isHost = computed(() => this.socketService.isCurrentPlayerHost(this.lobby()));
+  // Jugadores del lobby y, si a esta pantalla no le llego (o le falta alguno), los que vienen con la partida.
   readonly playersById = computed(
-    () => new Map<string, LobbyPlayer>((this.lobby()?.players || []).map((player) => [player.id, player])),
+    () =>
+      new Map<string, LobbyPlayer>(
+        [...(this.match()?.players || []), ...(this.lobby()?.players || [])].map((player) => [player.id, player]),
+      ),
   );
 
   constructor() {
@@ -255,6 +259,22 @@ export class MatchService {
 
   raceFinish(lobbyId: string, timeMs: number) {
     return this.socketService.raceFinish(lobbyId, timeMs);
+  }
+
+  espAction(lobbyId: string, action: string, extra: Record<string, unknown> = {}) {
+    return this.socketService.espAction(lobbyId, action, extra);
+  }
+
+  bingoChoose(lobbyId: string, option: number) {
+    return this.socketService.bingoChoose(lobbyId, option);
+  }
+
+  bingoMark(lobbyId: string, index: number) {
+    return this.socketService.bingoMark(lobbyId, index);
+  }
+
+  bingoPick(lobbyId: string, index: number) {
+    return this.socketService.bingoPick(lobbyId, index);
   }
 
   snakeMove(lobbyId: string, x: number, y: number, s: number) {

@@ -774,6 +774,22 @@ export async function createFaceTexture(THREE: Three, avatarUrl: string, name: s
   context.fillStyle = '#f3cfa8';
   context.fillRect(0, 0, size, size);
 
+  // Sin foto: cara del crupier (dibujo negro sobre blanco), "multiplicada" sobre la piel y entera en la cara.
+  if (avatarUrl.startsWith('assets/dealer/')) {
+    const face = await loadCorsImage(avatarUrl);
+
+    if (face) {
+      const scale = Math.min((size * 0.92) / face.naturalWidth, (size * 0.92) / face.naturalHeight);
+      context.globalCompositeOperation = 'multiply';
+      context.drawImage(face, (size - face.naturalWidth * scale) / 2, (size - face.naturalHeight * scale) / 2, face.naturalWidth * scale, face.naturalHeight * scale);
+      context.globalCompositeOperation = 'source-over';
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = 4;
+      return texture;
+    }
+  }
+
   const image =
     (await loadCorsImage(avatarUrl)) ||
     (/^https?:\/\//i.test(avatarUrl) ? await loadCorsImage(`${proxyBase}/avatar-proxy?url=${encodeURIComponent(avatarUrl)}`) : null);

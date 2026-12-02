@@ -1,7 +1,7 @@
 <section class="special-round-screen" aria-label="Ronda de minijuego">
   <header class="special-title" [class.compact]="stage() !== 'intro'">
     <h1>Minijuego</h1>
-    <p>Ronda {{ specialRound()?.roundNumber }} de {{ match()?.totalRounds }}</p>
+    <p>{{ match()?.mode === 'bingo' ? 'Bingo · Quien gane elige número' : 'Ronda ' + specialRound()?.roundNumber + ' de ' + match()?.totalRounds }}</p>
   </header>
 
   @if (stage() === 'explanation') {

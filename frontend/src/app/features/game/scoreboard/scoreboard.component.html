@@ -30,7 +30,7 @@
     }
 
     <header>
-      <p>Ronda {{ match()?.roundNumber }} de {{ match()?.totalRounds }}</p>
+      <p>{{ match()?.mode === 'bingo' ? 'Resultado del bingo' : 'Ronda ' + match()?.roundNumber + ' de ' + match()?.totalRounds }}</p>
       <h1>Marcador</h1>
     </header>
 

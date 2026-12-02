@@ -1,6 +1,9 @@
 import { Component, computed, effect, input, signal } from '@angular/core';
 
-/** Foto de perfil del jugador (URL elegida por el). Si no hay imagen o no carga, muestra su inicial. */
+/**
+ * Foto de perfil del jugador (URL elegida por el, o una cara del crupier si no puso ninguna). Si no hay imagen o no
+ * carga, muestra su inicial.
+ */
 @Component({
   selector: 'app-player-avatar',
   template: `
@@ -12,6 +15,7 @@ import { Component, computed, effect, input, signal } from '@angular/core';
         [style.height.px]="size()"
         referrerpolicy="no-referrer"
         draggable="false"
+        [class.default-face]="avatarUrl()?.startsWith('assets/dealer/')"
         (error)="broken.set(true)"
       />
     } @else {
@@ -41,6 +45,12 @@ import { Component, computed, effect, input, signal } from '@angular/core';
       background-color: #fff;
       border: 2px solid #000;
       border-radius: 20px;
+    }
+
+    /* Cara por defecto (dibujo del crupier): entera y sobre color piel. */
+    img.default-face {
+      object-fit: contain;
+      background-color: #f3cfa8;
     }
 
     .fallback {

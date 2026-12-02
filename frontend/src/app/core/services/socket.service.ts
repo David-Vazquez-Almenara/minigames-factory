@@ -8,7 +8,159 @@ interface ServerReadyPayload {
   minigames?: MinigameInfo[];
 }
 
+/** Tipo de partida: la ruleta de minijuegos o un juego propio completo. */
+export type GameMode = 'minigames' | 'impostor' | 'bingo' | 'monopoly';
+
+export type EspCellKind =
+  | 'go'
+  | 'jail'
+  | 'parking'
+  | 'goToJail'
+  | 'property'
+  | 'station'
+  | 'utility'
+  | 'chance'
+  | 'community'
+  | 'incomeTax'
+  | 'luxuryTax';
+
+export interface EspCell {
+  index: number;
+  kind: EspCellKind;
+  side: number;
+  city?: string;
+  name: string;
+  subtitle?: string;
+  group?: string;
+  color?: string;
+  price?: number;
+  /** Alquiler sin casas, con 1-4 casas y con hotel. */
+  rents?: number[];
+  houseCost?: number;
+  amount?: number;
+  buildingId?: string;
+  model?: string;
+  image?: string;
+  utility?: 'electric' | 'water';
+  ownerId: string | null;
+  /** 0-4 casas, 5 = hotel. */
+  houses: number;
+  /** Hipotecada: no cobra alquiler. */
+  mortgaged: boolean;
+}
+
+/** Una parte de un trato: calles, dinero y cartas de "sal de la carcel". */
+export interface EspTradeSide {
+  cells: number[];
+  money: number;
+  jailCards: number;
+}
+
+export interface EspTrade {
+  seq: number;
+  fromId: string;
+  toId: string;
+  /** Lo que da el que propone. */
+  give: EspTradeSide;
+  /** Lo que pide a cambio. */
+  get: EspTradeSide;
+  status: 'pending' | 'accepted' | 'rejected' | 'cancelled' | 'expired' | 'failed';
+  deadline: number | null;
+}
+
+export interface EspPlayer {
+  playerId: string;
+  money: number;
+  position: number;
+  inJail: boolean;
+  jailTurns: number;
+  jailCards: number;
+  bankrupt: boolean;
+}
+
+export interface EspMove {
+  seq: number;
+  playerId: string;
+  path: number[];
+  kind: 'walk' | 'run' | 'sprint' | 'back' | 'jail';
+  startsAt: number;
+  stepMs: number;
+}
+
+export interface EspTurn {
+  seq: number;
+  playerId: string;
+  stage: 'roll' | 'rolled' | 'moving' | 'buy' | 'house' | 'built' | 'card' | 'debt' | 'done' | 'finished';
+  deadline: number;
+  dice: [number, number] | null;
+  rolledAt: number | null;
+  rollSeq: number;
+  doubles: number;
+  move: EspMove | null;
+  offer: number | null;
+  card: { seq: number; deck: 'chance' | 'community'; text: string } | null;
+  /** Deuda que no le llega: tiene que vender o hipotecar antes del plazo. */
+  debt: { total: number } | null;
+  /** El del turno tiene abierto el menu de negociar. */
+  negotiating: boolean;
+}
+
+export interface EspanoladaPublicState {
+  sideLength: number;
+  cells: EspCell[];
+  order: string[];
+  players: EspPlayer[];
+  turn: EspTurn | null;
+  trade: EspTrade | null;
+  log: Array<{ seq: number; text: string; at: number }>;
+  winnerId: string | null;
+  results: Array<{ playerId: string; playerName: string; position: number; points: number; money: number }> | null;
+  goSalary: number;
+  jailFine: number;
+  stationRents: number[];
+}
+
+export interface BingoPlayerState {
+  playerId: string;
+  /** Los 4 cartones para elegir (solo mientras se elige). */
+  options: number[][] | null;
+  /** 16 numeros, por filas. */
+  card: number[] | null;
+  marked: boolean[];
+  lines: number;
+  /** Numeros que puede elegir (por ganar un minijuego). */
+  picks: number;
+  bingo: boolean;
+}
+
+export interface BingoDraw {
+  seq: number;
+  kind: 'number' | 'minigame';
+  number: number | null;
+  /** Bolas que se ven en el bombo ('multi' es la multicolor). */
+  balls: Array<number | 'multi'>;
+  startsAt: number;
+  revealAt: number;
+  markUntil: number;
+}
+
+export interface BingoPublicState {
+  stage: 'choosing' | 'drawing' | 'minigame' | 'picking' | 'finished';
+  players: BingoPlayerState[];
+  drawn: number[];
+  draw: BingoDraw | null;
+  choiceEndsAt: number | null;
+  pickEndsAt: number | null;
+  lastMinigame: { title: string; winnerIds: string[] } | null;
+  winnerIds: string[];
+  results: Array<{ playerId: string; playerName: string; lines: number; bingo: boolean; points: number }> | null;
+  linePoints: number;
+  winPoints: number;
+  markMs: number;
+}
+
 export interface CreateRoomSettings {
+  mode?: GameMode;
   rounds: number;
   enabledMinigames: string[];
   /** No mostrar las explicaciones de los minijuegos (solo el nombre un momento). */
@@ -42,7 +194,7 @@ export interface LobbyState {
   createdAt: string;
 }
 
-export type MatchPhase = 'countdown' | 'roulette' | 'special-round' | 'scoreboard' | 'finished';
+export type MatchPhase = 'countdown' | 'roulette' | 'special-round' | 'scoreboard' | 'finished' | 'bingo' | 'espanolada';
 
 export interface RouletteState {
   roundNumber: number;
@@ -57,6 +209,9 @@ export interface RouletteState {
 export interface MatchState {
   lobbyId: string;
   phase: MatchPhase;
+  mode?: GameMode;
+  /** Jugadores de la sala (lo mismo que en el lobby), por si el lobby no llego a esta pantalla. */
+  players?: LobbyPlayer[];
   roundNumber: number;
   totalRounds: number;
   totalPlayers: number;
@@ -68,6 +223,10 @@ export interface MatchState {
   scoreboardRequest: ScoreboardCalculateRequest | null;
   finalStandings: ScoreboardEntry[] | null;
   specialRound: SpecialRoundPayload | null;
+  /** Juego propio de Bingo (sigue existiendo mientras se juega el minijuego de la bola multicolor). */
+  bingo?: BingoPublicState | null;
+  /** Juego propio Españolada (el Monopoly). */
+  espanolada?: EspanoladaPublicState | null;
   serverTime: number;
 }
 
@@ -768,7 +927,8 @@ export interface ImpostorRoundResult {
   ejectedId: string | null;
   skipCount: number;
   tally: Array<{ playerId: string; votes: number }>;
-  votes: Array<{ voterId: string; targetId: string }>;
+  /** voterId es null con votos anonimos (juego propio): se pintan grises. */
+  votes: Array<{ voterId: string | null; targetId: string }>;
 }
 
 export interface ImpostorOutcome {
@@ -781,9 +941,13 @@ export interface ImpostorOutcome {
   impostorName: string;
   word: string;
   category: string;
+  /** Todas las palabras que han salido (en el juego propio cambia en cada ronda de palabras). */
+  words: Array<{ word: string; category: string }>;
   roundsPlayed: number;
   extraRounds: number;
   impostorPoints: number;
+  /** Puntos de cada inocente si lo descubren. */
+  innocentPoints: number;
   tally: ImpostorRoundResult['tally'];
   skipCount: number;
   votes: ImpostorRoundResult['votes'];
@@ -791,6 +955,10 @@ export interface ImpostorOutcome {
 
 export interface ImpostorPublicState {
   stage: 'turns' | 'voting' | 'no-ejection' | 'reveal';
+  /** Juego propio: votos anonimos y palabra nueva en cada ronda de palabras. */
+  fullGame: boolean;
+  /** Esta ronda de palabras estrena palabra (juego propio, cada 2 rondas): se anuncia en pantalla. */
+  wordChanged: boolean;
   wordRound: number;
   maxRounds: number;
   blankVoteAllowed: boolean;
@@ -1359,6 +1527,23 @@ export class SocketService {
       settings,
       hostId: this.playerId,
     });
+  }
+
+  /** Españolada: tirar, comprar, poner casa, negociar, vender, hipotecar o salir de la carcel. */
+  espAction(code: string, action: string, extra: Record<string, unknown> = {}): Promise<RoomResponse> {
+    return this.emitWithResponse('match:esp-action', { ...extra, code, action, playerId: this.playerId });
+  }
+
+  bingoChoose(code: string, option: number): Promise<RoomResponse> {
+    return this.emitWithResponse('match:bingo-choose', { code, option, playerId: this.playerId });
+  }
+
+  bingoMark(code: string, index: number): Promise<RoomResponse> {
+    return this.emitWithResponse('match:bingo-mark', { code, index, playerId: this.playerId });
+  }
+
+  bingoPick(code: string, index: number): Promise<RoomResponse> {
+    return this.emitWithResponse('match:bingo-pick', { code, index, playerId: this.playerId });
   }
 
   startMatch(code: string): Promise<RoomResponse> {
