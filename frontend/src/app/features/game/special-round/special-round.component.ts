@@ -97,6 +97,21 @@ export class SpecialRoundComponent implements OnDestroy {
   readonly errorMessage = signal('');
   readonly specialRound = computed(() => this.match()?.specialRound || null);
   readonly isFullscreen = computed(() => FULLSCREEN_MINIGAMES.has(this.specialRound()?.minigameId || ''));
+  /** La isla: duelo o 1 contra todos que se juega desde una casilla (el resto de la sala solo mira). */
+  readonly islandDuel = computed(() => {
+    const match = this.match();
+    const participants = this.specialRound()?.participantIds || [];
+
+    if (match?.mode !== 'island' || !participants.length || participants.length >= (match.island?.players.length || 0)) {
+      return null;
+    }
+
+    const names = participants.map((playerId) => this.matchService.playerName(playerId));
+    return {
+      text: participants.length === 2 ? `Duelo: ${names[0]} contra ${names[1]}` : `${names[0]} contra todos`,
+      watching: !participants.includes(this.matchService.currentPlayerId || ''),
+    };
+  });
   // La explicacion dura lo que diga el servidor: mas tiempo cuanto mas larga es (minimo el de siempre).
   readonly explanationTimer = this.timerService.countdown(() => this.explanationWindow()?.end, {
     totalMs: () => {

@@ -6,28 +6,30 @@
   </div>
   } @else {
 
-  @if (view() === 'turns' || view() === 'voting' || view() === 'vote-reveal') {
+  <!-- Tarjeta del rol: solo en la fase de palabras (al votar no sale). Se ve 3 s al empezar y 3 s cada vez que se
+       pulsa; oculta es gris para que el color no de pistas. -->
+  @if (view() === 'turns') {
   @if (isParticipant()) {
-  @if (myRole() === 'impostor') {
-  <button class="role-card impostor" [class.compact]="view() !== 'turns'" [class.hidden-role]="roleHidden()" type="button"
-    (click)="toggleRoleVisibility()" aria-live="polite">
+  @if (myRole() && roleHidden()) {
+  <button class="role-card hidden-role" type="button" (click)="revealRole()" aria-live="polite">
+    <span class="role-kicker">Tu rol y tu palabra</span>
+    <strong class="role-title">🔒</strong>
+    <em class="peek-hint">Pulsa para verla 3 segundos</em>
+  </button>
+  } @else if (myRole() === 'impostor') {
+  <button class="role-card impostor" type="button" (click)="revealRole()" aria-live="polite">
     <span class="role-kicker">Tu rol</span>
     <strong class="role-title">IMPOSTOR</strong>
     <span class="role-secret">Categoría: <b>{{ secretCategory() }}</b></span>
-    @if (view() === 'turns') {
     <small>No conoces la palabra. Escucha a los demás y pasa desapercibido.</small>
-    }
-    <em class="peek-hint">{{ roleHidden() ? 'Pulsa para mostrar' : 'Pulsa para ocultar' }}</em>
+    <em class="peek-hint">Se oculta sola en unos segundos</em>
   </button>
   } @else if (myRole() === 'innocent') {
-  <button class="role-card innocent" [class.compact]="view() !== 'turns'" [class.hidden-role]="roleHidden()" type="button"
-    (click)="toggleRoleVisibility()" aria-live="polite">
+  <button class="role-card innocent" type="button" (click)="revealRole()" aria-live="polite">
     <span class="role-kicker">Tu rol: <b class="innocent-label">INOCENTE</b></span>
     <strong class="role-title">{{ secretWord() }}</strong>
-    @if (view() === 'turns') {
     <small>Di en voz alta algo relacionado, sin decir la palabra.</small>
-    }
-    <em class="peek-hint">{{ roleHidden() ? 'Pulsa para mostrar' : 'Pulsa para ocultar' }}</em>
+    <em class="peek-hint">Se oculta sola en unos segundos</em>
   </button>
   } @else {
   <div class="info-card compact-info">

@@ -1,0 +1,310 @@
+<section class="island" [class.cinematic]="interfaceHidden()" aria-label="La isla">
+  <div class="scene-host" #sceneHost>
+    <canvas #canvas aria-hidden="true"></canvas>
+    <!-- Textos que suben sobre la cabeza (+4, −3, ¡Atajo!…): los crea el componente. -->
+    <div class="fx-layer" #fxLayer aria-hidden="true"></div>
+    <!-- Casillas que le quedan por andar de la tirada (lo mueve y actualiza el componente en cada fotograma). -->
+    <div class="step-counter" #stepCounter aria-hidden="true"><b></b><small></small></div>
+  </div>
+
+  @if (state(); as game) {
+  <!-- Arriba: ronda y de quien es el turno. -->
+  <header class="banner" [class.mine]="isMyTurn()">
+    @if (game.winnerId) {
+    <span>🏆 {{ playerName(game.winnerId) }} gana la isla</span>
+    } @else if (stage() === 'order' || stage() === 'order-show') {
+    <span>🎲 Orden de salida</span>
+    } @else if (stage() === 'turns' && turn()) {
+    <span>Ronda {{ game.round }} · {{ isMyTurn() ? '¡Te toca!' : 'Turno de ' + turnName() }}{{ (turn()?.stage === 'roll' || turn()?.stage === 'gate' || turn()?.stage === 'gull-roll') && turn()?.deadline ? ' · ' + secondsLeft() + 's' : '' }}</span>
+    } @else {
+    <span>Ronda {{ game.round }}</span>
+    }
+  </header>
+
+  <!-- Izquierda: penalizacion en marcha (crack bursatil); se quita al acabar sus rondas. -->
+  @if (marketCrash(); as crash) {
+  <aside class="penalty-box">
+    <b>Penalización</b>
+    <span>📉 Dados ÷2</span>
+    <span>➖ Negativos ×2</span>
+    <small>{{ crash.rounds === 1 ? 'Última ronda' : 'Quedan ' + crash.rounds + ' rondas' }}</small>
+  </aside>
+  }
+
+  <!-- Derecha: clasificacion (quien va por delante), por donde va cada uno y cuantos dados tira. -->
+  <aside class="players">
+    <h3 class="panel-title">🏁 Clasificación</h3>
+    @for (player of ranking(); track player.playerId) {
+    <div class="player-row" [class.turn]="player.turn" [class.mine]="player.mine" [style.--shirt]="player.shirt">
+      <span class="place" [class.first]="player.place === 1">{{ player.place }}º</span>
+      <app-player-avatar [avatarUrl]="player.avatarUrl" [name]="player.name" [color]="player.colorId" [size]="28" />
+      <span class="player-info">
+        <b>{{ player.name }}{{ player.mine ? ' (tú)' : '' }}</b>
+        <small>
+          Casilla {{ player.tile }}/{{ game.goal }}{{ player.detour ? ' · abajo' : '' }}
+          @if (player.turn) {
+          <em class="tag now">Tira</em>
+          } @else if (player.next) {
+          <em class="tag">Siguiente</em>
+          }
+        </small>
+        <span class="progress" [title]="player.percent + ' % del camino'"><span [style.width.%]="player.percent"></span></span>
+      </span>
+      <span class="player-flags" [title]="'Turno ' + player.turnNumber + ' · próxima tirada: ' + player.dice + (player.dice === 1 ? ' dado' : ' dados')">
+        {{ diceIcons(player.dice) }}{{ player.shield ? ' 🛡️' : '' }}{{ player.skipNext ? ' 🍹' : '' }}
+        @for (special of player.specials; track $index) {
+        <span class="special-chip" [style.background-color]="special.color" [style.color]="special.ink" [title]="special.name">★</span>
+        }
+      </span>
+    </div>
+    }
+    <button type="button" class="legend-button" (click)="showLegend.set(!showLegend())">❔ Casillas</button>
+  </aside>
+
+  <!-- Abajo a la izquierda: minimapa con por donde va cada uno. -->
+  <div class="minimap">
+    <app-island-minimap [tiles]="game.tiles" [players]="minimapPlayers()" [round]="stage() === 'order' || stage() === 'order-show' ? null : game.round" />
+  </div>
+
+  @if (showLegend()) {
+  <div class="legend" (click)="showLegend.set(false)">
+    @for (item of legend; track item.kind) {
+    <div class="legend-row">
+      <span class="swatch" [style.background-color]="item.color">{{ item.label }}</span>
+      <span><b>{{ item.name }}</b> {{ item.help }}</span>
+    </div>
+    }
+  </div>
+  }
+
+  <!-- Orden de salida: todos tiran 2 dados a la vez. -->
+  @if (stage() === 'order' || stage() === 'order-show') {
+  <div class="center-card">
+    <h2>{{ stage() === 'order' ? '¡Tirad los dados para el orden!' : 'Orden de salida' }}</h2>
+    <ol class="order-list">
+      @for (row of orderRows(); track row.playerId; let index = $index) {
+      <li>
+        @if (stage() === 'order-show') {
+        <span class="place">{{ index + 1 }}º</span>
+        }
+        <app-player-avatar [avatarUrl]="row.avatarUrl" [name]="row.name" [color]="row.colorId" [size]="28" />
+        <b>{{ row.name }}</b>
+        <span class="dice-text">{{ row.text }}</span>
+      </li>
+      }
+    </ol>
+    @if (stage() === 'order' && !myOrderRoll()) {
+    <button type="button" class="roll-button" [disabled]="sending()" (click)="act('order-roll')">🎲 Tirar <small>Espacio · {{ stageSeconds() }}s</small></button>
+    }
+  </div>
+  }
+
+  <!-- Mi turno: tirar. -->
+  @if (canRoll()) {
+  <div class="roll-panel">
+    @if (myTile()?.kind === 'gate' && !game.gateOpen) {
+    <p class="hint">🚧 Cancela cerrada: esta casilla cuenta como tu primer paso y luego tiras un dado: saca {{ game.gateTarget }} o menos para abrirla.</p>
+    }
+    <button type="button" class="roll-button" [disabled]="sending()" (click)="act('roll')">
+      🎲 Tirar {{ turn()?.diceCount }} {{ turn()?.diceCount === 1 ? 'dado' : 'dados' }} <small>Espacio · {{ secondsLeft() }}s</small>
+    </button>
+    <!-- Dados especiales guardados: se tira uno en lugar de uno de los normales (uno normal + el especial). -->
+    @for (special of mySpecials(); track special.kind) {
+    @if (special.kind === 'elegir') {
+    <div class="special-pick" [style.--die]="special.color">
+      <span>⭐ {{ special.name }}{{ special.count > 1 ? ' ×' + special.count : '' }}: elige número (+ 1 dado normal)</span>
+      <div class="special-numbers">
+        @for (value of [1, 2, 3, 4, 5, 6]; track value) {
+        <button type="button" [disabled]="sending()" (click)="act('roll', 'special:elegir:' + value)">{{ value }}</button>
+        }
+      </div>
+    </div>
+    } @else {
+    <button type="button" class="roll-button special" [style.--die]="special.color" [style.--ink]="special.ink" [disabled]="sending()" (click)="act('roll', 'special:' + special.kind)">
+      ⭐ 1 dado + {{ special.name }}{{ special.count > 1 ? ' ×' + special.count : '' }} <small>{{ special.help }}</small>
+    </button>
+    }
+    }
+  </div>
+  }
+
+  <!-- Cancela cerrada: el del turno tira el dado para abrirla (si no, se tira solo al acabar el tiempo). -->
+  @if (turn()?.stage === 'gate' && turn()?.gate; as gate) {
+  <div class="roll-panel">
+    @if (isMyTurn()) {
+    <p class="hint">🚧 Cancela cerrada: saca {{ gate.target }} o menos para abrirla a patadas.</p>
+    <button type="button" class="roll-button" [disabled]="sending()" (click)="act('gate-roll')">
+      🎲 Tirar el dado de la cancela <small>Espacio · {{ secondsLeft() }}s</small>
+    </button>
+    } @else {
+    <p class="hint">🚧 {{ turnName() }} tiene que sacar {{ gate.target }} o menos para abrir la cancela.</p>
+    }
+  </div>
+  }
+
+  <!-- Desafio final: el del turno tira contra la gaviota (si no, se tira solo al acabar el tiempo). -->
+  @if (turn()?.stage === 'gull-roll' && turn()?.gull; as gull) {
+  <div class="roll-panel">
+    @if (isMyTurn()) {
+    <p class="hint">🐦 Sácale más que la gaviota (ella tira 2 dados) y ganas.{{ gull.first ? ' La primera vez, con un solo dado.' : '' }}</p>
+    <button type="button" class="roll-button" [disabled]="sending()" (click)="act('gull-roll')">
+      🎲 Tirar {{ gull.count }} {{ gull.count === 1 ? 'dado' : 'dados' }} contra la gaviota <small>Espacio · {{ secondsLeft() }}s</small>
+    </button>
+    } @else {
+    <p class="hint">🐦 {{ turnName() }} tira {{ gull.count }} {{ gull.count === 1 ? 'dado' : 'dados' }} contra la gaviota.</p>
+    }
+  </div>
+  }
+
+  <!-- Resultado de la tirada (con los dados de dobles) y la gaviota. -->
+  @if (rollText(); as roll) {
+  <p class="roll-text" [class.doubles]="roll.doubles">
+    {{ roll.text }}
+    @if (roll.doubles) {
+    <b>¡Dobles{{ roll.chain > 1 ? ' ×' + roll.chain : '' }}!</b>
+    }
+  </p>
+  }
+  @if (gullText(); as gull) {
+  <p class="gull-text" [class.win]="gull.win">{{ gull.text }} → {{ gull.win ? '¡Gana!' : 'La gaviota le echa' }}</p>
+  }
+
+  <!-- Decisiones del del turno: rival del duelo, tabla del puente, cofre o geiser. Los demas lo ven. -->
+  @if (!showing() && choice(); as current) {
+  <div class="center-card choice">
+    @switch (current.kind) {
+    @case ('duel') {
+    <h2>⚔️ {{ isMyTurn() ? 'Elige rival para el duelo' : turnName() + ' elige rival' }}</h2>
+    <div class="option-row">
+      @for (rival of rivals(); track rival.playerId) {
+      <button type="button" class="option" [class.picked]="current.picked === rival.playerId" [disabled]="!isMyTurn() || current.picked !== null || sending()"
+        (click)="act('choose', rival.playerId)">
+        <app-player-avatar [avatarUrl]="rival.avatarUrl" [name]="rival.name" [color]="rival.colorId" [size]="44" />
+        <b>{{ rival.name }}</b>
+      </button>
+      }
+    </div>
+    }
+    @case ('bridge') {
+    <h2>🌉 Puente colgante: {{ isMyTurn() ? '¿por dónde vas?' : turnName() + ' decide' }}</h2>
+    <p class="hint">El puente puede romperse (35 %): si cae al río, pierde lo que le quedaba por andar.</p>
+    <div class="option-row">
+      <button type="button" class="option plank" [class.picked]="current.picked === 'cross'" [class.broken]="current.result === 'broken'"
+        [disabled]="!isMyTurn() || current.picked !== null || sending()" (click)="act('choose', 'cross')">
+        <span class="big">{{ current.result === 'broken' ? '💥' : '🌉' }}</span><b>Cruzar el puente</b>
+      </button>
+      <button type="button" class="option" [class.picked]="current.picked === 'detour'" [disabled]="!isMyTurn() || current.picked !== null || sending()"
+        (click)="act('choose', 'detour')">
+        <span class="big">🥾</span><b>Camino de abajo</b>
+      </button>
+    </div>
+    }
+    @case ('chests') {
+    <h2>🧰 {{ isMyTurn() ? 'Elige un cofre' : turnName() + ' elige cofre' }}</h2>
+    <div class="option-row">
+      @for (index of [0, 1, 2]; track index) {
+      <button type="button" class="option" [class.picked]="current.picked === index" [disabled]="!isMyTurn() || current.picked !== null || sending()"
+        (click)="act('choose', index)">
+        <span class="big">{{ chestContents() ? (chestContents()![index] === '+5' ? '💰' : chestContents()![index] === '-4' ? '🦂' : '🕸️') : '🧰' }}</span>
+        <b>{{ chestContents() ? (chestContents()![index] === '0' ? 'Nada' : chestContents()![index]) : 'Cofre ' + (index + 1) }}</b>
+      </button>
+      }
+    </div>
+    }
+    @case ('geyser') {
+    <h2>♨️ El géiser: {{ isMyTurn() ? '¿te arriesgas?' : turnName() + ' decide' }}</h2>
+    <p class="hint">Con 4-6 sales disparado +10; con 1-3, −6.</p>
+    <div class="option-row">
+      <button type="button" class="option" [class.picked]="current.picked === 'risk'" [disabled]="!isMyTurn() || current.picked !== null || sending()"
+        (click)="act('choose', 'risk')">
+        <span class="big">{{ geyserDie() ? '🎲 ' + geyserDie() : '🌋' }}</span><b>Arriesgarse</b>
+      </button>
+      <button type="button" class="option" [class.picked]="current.picked === 'safe'" [disabled]="!isMyTurn() || current.picked !== null || sending()"
+        (click)="act('choose', 'safe')">
+        <span class="big">😌</span><b>Pasar</b>
+      </button>
+    </div>
+    }
+    }
+    @if (current.deadline) {
+    <small class="countdown">{{ choiceSeconds() }}s</small>
+    }
+  </div>
+  }
+
+  <!-- Cangrejo cambiazo, mono ladron e iman: dado con las caras de los rivales. -->
+  @if (swapFace(); as face) {
+  <div class="center-card swap" [class.done]="face.done">
+    <h2>{{ face.kind === 'monkey' ? '🐒 Mono ladrón' : face.kind === 'magnet' ? '🧲 Imán' : '🦀 Cangrejo cambiazo' }}</h2>
+    <app-player-avatar [avatarUrl]="face.avatarUrl" [name]="face.name" [color]="face.colorId" [size]="84" />
+    <b>{{ face.done ? (face.kind === 'monkey' ? 'El mono va a por ' + face.name : face.kind === 'magnet' ? 'El imán atrae a ' + face.name : turnName() + ' se cambia con ' + face.name) : face.name }}</b>
+  </div>
+  }
+
+  <!-- Fin de la ronda: minijuego. -->
+  @if (stage() === 'round-end') {
+  <div class="center-card">
+    <h2>🎮 ¡Minijuego!</h2>
+  </div>
+  }
+
+  <!-- El ultimo va muy descolgado: elige el minijuego entre 3. -->
+  @if (stage() === 'pick' && game.pick; as pick) {
+  <div class="center-card pick">
+    <h2>{{ pick.pickerId === currentPlayerId ? 'Vas ' + pick.gap + ' casillas por detrás: ¡elige minijuego!' : playerName(pick.pickerId) + ' tiene que elegir un minijuego' }}</h2>
+    <div class="option-row">
+      @for (option of pick.options; track option.id) {
+      <button type="button" class="option minigame" [style.--accent]="option.accent" [disabled]="pick.pickerId !== currentPlayerId || sending()"
+        (click)="act('pick', option.id)">
+        <img [src]="option.image" alt="" />
+        <b>{{ option.title }}</b>
+      </button>
+      }
+    </div>
+    <small class="countdown">{{ stageSeconds() }}s</small>
+  </div>
+  }
+
+  <!-- Resultado del minijuego de la ronda: es el orden de tirada de la siguiente; el ultimo (o en negativo) tira 1 dado. -->
+  @if (stage() === 'result' && lastMinigame(); as last) {
+  <div class="center-card">
+    <h2>{{ last.title }}</h2>
+    <p class="hint">Así tiraréis en la siguiente ronda.</p>
+    @if (last.gifts?.length) {
+    <p class="hint gift">🎁 ¡Dado especial de regalo para todos!</p>
+    }
+    <ol class="order-list">
+      @for (row of last.rows; track row.playerId) {
+      <li [class.penalty]="row.oneDie">
+        <span class="place">{{ row.position }}º</span>
+        <app-player-avatar [avatarUrl]="row.avatarUrl" [name]="row.name" [color]="row.colorId" [size]="28" />
+        <b>{{ row.name }}</b>
+        <span class="dice-text">{{ row.oneDie ? '🎲 1 dado' : '🎲🎲' }}</span>
+        @if (row.gift; as gift) {
+        <span class="special-chip" [style.background-color]="gift.color" [style.color]="gift.ink" [title]="gift.name">★</span>
+        }
+      </li>
+      }
+    </ol>
+    <small class="countdown">Siguiente ronda en {{ stageSeconds() }}s</small>
+  </div>
+  }
+
+  <!-- Final. -->
+  @if (game.winnerId && results().length) {
+  <div class="center-card">
+    <h2>🏆 {{ playerName(game.winnerId) }} llega al faro</h2>
+    <ol class="order-list">
+      @for (row of results(); track row.playerId) {
+      <li [class.mine]="row.mine">
+        <span class="place">{{ row.position }}º</span>
+        <app-player-avatar [avatarUrl]="row.avatarUrl" [name]="row.playerName" [color]="row.colorId" [size]="28" />
+        <b>{{ row.playerName }}</b>
+        <span class="dice-text">{{ row.position === 1 ? '🗼' : 'Casilla ' + row.tile }}</span>
+      </li>
+      }
+    </ol>
+  </div>
+  }
+  }
+</section>

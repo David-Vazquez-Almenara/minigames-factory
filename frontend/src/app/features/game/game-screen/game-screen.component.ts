@@ -4,16 +4,17 @@ import { MatchService } from '../../../core/services/match.service';
 import { BingoComponent } from '../bingo/bingo.component';
 import { CountdownComponent } from '../countdown/countdown.component';
 import { EspanoladaComponent } from '../espanolada/espanolada.component';
+import { IslandComponent } from '../island/island.component';
 import { MatchFinishedComponent } from '../match-finished/match-finished.component';
 import { MinigameRouletteComponent } from '../roulette/minigame-roulette.component';
 import { ScoreboardComponent } from '../scoreboard/scoreboard.component';
 import { SpecialRoundComponent } from '../special-round/special-round.component';
 
-type GameView = 'countdown' | 'roulette' | 'special' | 'scoreboard' | 'finished' | 'bingo' | 'espanolada';
+type GameView = 'countdown' | 'roulette' | 'special' | 'scoreboard' | 'finished' | 'bingo' | 'espanolada' | 'island';
 
 @Component({
   selector: 'app-game-screen',
-  imports: [BingoComponent, EspanoladaComponent, CountdownComponent, MatchFinishedComponent, MinigameRouletteComponent, ScoreboardComponent, SpecialRoundComponent],
+  imports: [BingoComponent, EspanoladaComponent, IslandComponent, CountdownComponent, MatchFinishedComponent, MinigameRouletteComponent, ScoreboardComponent, SpecialRoundComponent],
   templateUrl: './game-screen.component.html',
   styleUrl: './game-screen.component.scss',
 })
@@ -38,6 +39,8 @@ export class GameScreenComponent implements OnDestroy {
         return 'bingo';
       case 'espanolada':
         return 'espanolada';
+      case 'island':
+        return 'island';
       default:
         return 'countdown';
     }
@@ -55,6 +58,15 @@ export class GameScreenComponent implements OnDestroy {
 
       // Un unico temporizador de transicion: si llega otra fase durante la salida, se reemplaza.
       this.clearViewTransitionTimer();
+
+      // Del minijuego a La isla se pasa directamente (sin la salida, que dejaba un instante la pantalla vacia).
+      if (this.activeView() === 'special' && nextView === 'island') {
+        this.activeView.set(nextView);
+        this.viewTransition.set('entering');
+        this.viewTransitionTimer = setTimeout(() => this.viewTransition.set('idle'), 520);
+        return;
+      }
+
       this.viewTransition.set('leaving');
       this.viewTransitionTimer = setTimeout(() => {
         this.activeView.set(this.targetView());

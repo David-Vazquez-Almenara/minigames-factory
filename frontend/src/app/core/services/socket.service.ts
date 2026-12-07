@@ -9,7 +9,223 @@ interface ServerReadyPayload {
 }
 
 /** Tipo de partida: la ruleta de minijuegos o un juego propio completo. */
-export type GameMode = 'minigames' | 'impostor' | 'bingo' | 'monopoly';
+export type GameMode = 'minigames' | 'impostor' | 'bingo' | 'monopoly' | 'island';
+
+/* ------------------------------- La isla -------------------------------- */
+
+export type IslTileKind =
+  | 'start'
+  | 'goal'
+  | 'blank'
+  | 'forward'
+  | 'back'
+  | 'duel'
+  | 'versus'
+  | 'lucky'
+  | 'unlucky'
+  | 'whirl'
+  | 'swap'
+  | 'bar'
+  | 'shortcut'
+  | 'bridge'
+  | 'plank'
+  | 'gate'
+  | 'chests'
+  | 'geyser'
+  | 'boulders'
+  // Tirolina (fija, en el camino de abajo), mono ladron, iman, dado de la fortuna y casilla dado.
+  | 'zipline'
+  | 'monkey'
+  | 'magnet'
+  | 'fortune'
+  | 'dice'
+  // Casilla de maldad: evento malvado al azar para todos (con cinematica).
+  | 'evil';
+
+/** Dados especiales (se tiran en lugar de uno de los normales). */
+export type IslSpecialDie = 'alto' | 'lento' | 'doce' | 'todo' | 'espejo' | 'elegir' | 'pirata' | 'ladron';
+
+export interface IslTile {
+  index: number;
+  kind: IslTileKind;
+  /** +4/+5/+6 o -4. */
+  value: number | null;
+  /** Atajo: casilla a la que lleva. */
+  target: number | null;
+  next: number | null;
+  prev: number | null;
+  /** Lo lejos que esta del muelle (las del desvio, entre el puente y la salida del rio). */
+  progress: number;
+  /** Camino de abajo (al caer del puente). */
+  detour: boolean;
+}
+
+export interface IslPlayer {
+  playerId: string;
+  position: number;
+  /** Dados de la proxima tirada segun el ultimo minijuego (1 o 2). */
+  diceNext: number;
+  bonusDice: number;
+  singleNext: boolean;
+  skipNext: boolean;
+  shield: boolean;
+  /** Dados especiales guardados (se pueden tener varios; se tiran de uno en uno). */
+  specialDice?: IslSpecialDie[];
+}
+
+export interface IslMove {
+  seq: number;
+  playerId: string;
+  path: number[];
+  kind: 'walk' | 'run' | 'back' | 'fly' | 'jump' | 'fall' | 'zip' | 'magnet' | 'blast';
+  startsAt: number;
+  stepMs: number;
+  /** Pasos de la tirada que gasta (los andados con los dados; el contador de arriba los resta). */
+  dice?: number;
+  /** Pasos de la tirada ya gastados en el turno antes de este movimiento. */
+  before?: number;
+  /** Pasos del principio que no gastan (bajar del puente). */
+  free?: number;
+}
+
+export interface IslRoll {
+  seq: number;
+  dice: number[];
+  /** Dados normales; los de despues son los de dobles (salen uno a uno). */
+  base: number;
+  chained: number;
+  at: number;
+  /** Tirada con dado especial: cual y en que posicion de `dice` va. */
+  special?: { kind: IslSpecialDie; index: number };
+  /** Crack bursatil: lo que se anda de verdad (la suma dividida entre 2, redondeando hacia arriba). */
+  halved?: number;
+}
+
+export interface IslChoice {
+  kind: 'duel' | 'bridge' | 'chests' | 'geyser';
+  options: Array<string | number>;
+  deadline: number | null;
+  picked: string | number | null;
+  /** duel: rival; bridge: 'safe' | 'broken' | 'detour'; chests: contenido de los 3; geyser: dado. */
+  result: unknown;
+}
+
+export type IslShowKind =
+  | 'bridge'
+  | 'gate'
+  | 'chests'
+  | 'geyser'
+  | 'boulders'
+  | 'gull'
+  | 'forward'
+  | 'back'
+  | 'whirl'
+  | 'shortcut'
+  | 'lucky'
+  | 'unlucky'
+  | 'duel'
+  | 'versus'
+  | 'swap'
+  | 'bar';
+
+/**
+ * Animacion de un evento (la misma que se preparo con bots, ahora con los jugadores): empieza en `at` y dura `ms`.
+ * Mientras dura, los de `cast` no se ven como ficha (los hace la animacion) y ya estan en su casilla de llegada.
+ */
+export interface IslShow {
+  seq: number;
+  kind: IslShowKind;
+  at: number;
+  ms: number;
+  /** Casilla donde pasa. */
+  tile: number;
+  /** Jugadores por papel (0 = el del turno; null = ese papel no sale). */
+  cast: Array<string | null>;
+  variant?: string;
+  path?: number[];
+  spot?: number;
+  stops?: Array<number | null>;
+  /** Rocas: casilla de donde sale corriendo cada uno (en el orden de cast). */
+  from?: Array<number | null>;
+}
+
+export interface IslTurn {
+  seq: number;
+  playerId: string;
+  stage: 'roll' | 'skip' | 'rolled' | 'gull-roll' | 'gull' | 'moving' | 'effect' | 'choice' | 'banner' | 'swap' | 'gate' | 'minigame' | 'done' | 'finished';
+  deadline: number | null;
+  diceCount: number;
+  roll: IslRoll | null;
+  moves: IslMove[];
+  choice: IslChoice | null;
+  /** Desafio final: dados del jugador (count: 1 la primera vez) contra los 2 de la gaviota; null hasta que tira. */
+  gull: { count: number; first: boolean; mine: number[] | null; dice: number[] | null; at: number | null; win: boolean | null; deadline?: number | null } | null;
+  /**
+   * Intento de abrir la cancela: un dado (die) que debe ser target o menos. Mientras el jugador no lo tira (etapa
+   * 'gate'), die, open y at van a null y deadline es cuando se tira solo.
+   */
+  gate: { die: number | null; target: number; open: boolean | null; at: number | null; deadline?: number | null } | null;
+  /** Animacion de un evento con los jugadores de verdad (puente, cancela, geiser, cofres, rocas, gaviota y casillas). */
+  show?: IslShow | null;
+  /** Dado de caras de los rivales: cangrejo, mono ladron o iman. */
+  swap: { kind?: 'swap' | 'monkey' | 'magnet'; targetId: string; candidates: string[]; at: number; spinMs: number } | null;
+  rock: { at: number; from: number } | null;
+  /** Contador de pasos de la tirada: total, cuando empieza a andar y pasos ya gastados (la cancela cuenta 1). */
+  counter?: { total: number; at: number; spent: number; used: number } | null;
+  /** Animacion del mono (roba `die` a target y se lo da a playerId) o del iman (atrae a target). */
+  anim?: { kind: 'monkey' | 'magnet'; at: number; playerId: string; targetId: string; die?: IslSpecialDie; stolen?: boolean } | null;
+  /** Dado verde de la fortuna. */
+  fortune?: { value: number; at: number } | null;
+  /** Dado especial que le acaban de dar (casilla dado). */
+  gift?: { kind: IslSpecialDie; at: number } | null;
+  /** Cinematica de la casilla de maldad: bombardeo (pierde los dados especiales) o crack bursatil. */
+  cinematic?: { kind: 'bombing'; at: number; lostDice?: IslSpecialDie[] } | { kind: 'crash'; at: number } | null;
+}
+
+export interface IslFx {
+  seq: number;
+  playerId: string;
+  text: string;
+  tone: 'up' | 'down' | 'info';
+  at: number;
+}
+
+export interface IslandPublicState {
+  tiles: IslTile[];
+  gateOpen: boolean;
+  /** El puente se ha roto: desde entonces todos van por el camino de abajo. */
+  bridgeBroken?: boolean;
+  /** Los cofres solo se abren una vez por partida. */
+  chestsUsed?: boolean;
+  /** La roca ya ha caido (solo cae una vez por partida). */
+  rockUsed?: boolean;
+  /** Crack bursatil: hasta que ronda (incluida) los dados dividen y los efectos negativos se duplican. */
+  marketCrash?: { untilRound: number; at: number } | null;
+  order: string[];
+  stage: 'order' | 'order-show' | 'turns' | 'round-end' | 'pick' | 'minigame' | 'result' | 'finished';
+  stageEndsAt: number | null;
+  round: number;
+  players: IslPlayer[];
+  orderRolls: Array<{ playerId: string; dice: number[]; at: number; seq: number }>;
+  turn: IslTurn | null;
+  fx: IslFx[];
+  pick: { pickerId: string; gap: number; options: MinigameInfo[] } | null;
+  lastMinigame: {
+    kind: 'round' | 'duel' | 'versus';
+    title: string;
+    ranking: Array<{ playerId: string; score: number | null }>;
+    oneDie?: string[];
+    winnerId?: string | null;
+    soloId?: string;
+    /** Dado especial que se ha llevado cada uno al acabar el minijuego (a veces, todos). */
+    gifts?: Array<{ playerId: string; kind: IslSpecialDie }> | null;
+  } | null;
+  winnerId: string | null;
+  results: Array<{ playerId: string; playerName: string; position: number; tile: number; points: number }> | null;
+  goal: number;
+  gateTarget: number;
+  farBehind: number;
+}
 
 export type EspCellKind =
   | 'go'
@@ -91,7 +307,7 @@ export interface EspTurn {
   seq: number;
   playerId: string;
   stage: 'roll' | 'rolled' | 'moving' | 'buy' | 'house' | 'built' | 'card' | 'debt' | 'done' | 'finished';
-  deadline: number;
+  deadline: number | null;
   dice: [number, number] | null;
   rolledAt: number | null;
   rollSeq: number;
@@ -103,6 +319,8 @@ export interface EspTurn {
   debt: { total: number } | null;
   /** El del turno tiene abierto el menu de negociar. */
   negotiating: boolean;
+  /** El del turno tiene abierto el menu de construir. Con cualquiera de los dos abierto el tiempo no corre (deadline null). */
+  building: boolean;
 }
 
 export interface EspanoladaPublicState {
@@ -194,7 +412,7 @@ export interface LobbyState {
   createdAt: string;
 }
 
-export type MatchPhase = 'countdown' | 'roulette' | 'special-round' | 'scoreboard' | 'finished' | 'bingo' | 'espanolada';
+export type MatchPhase = 'countdown' | 'roulette' | 'special-round' | 'scoreboard' | 'finished' | 'bingo' | 'espanolada' | 'island';
 
 export interface RouletteState {
   roundNumber: number;
@@ -227,6 +445,8 @@ export interface MatchState {
   bingo?: BingoPublicState | null;
   /** Juego propio Españolada (el Monopoly). */
   espanolada?: EspanoladaPublicState | null;
+  /** Juego propio La isla (sigue existiendo mientras se juegan sus minijuegos). */
+  island?: IslandPublicState | null;
   serverTime: number;
 }
 
@@ -1532,6 +1752,10 @@ export class SocketService {
   /** Españolada: tirar, comprar, poner casa, negociar, vender, hipotecar o salir de la carcel. */
   espAction(code: string, action: string, extra: Record<string, unknown> = {}): Promise<RoomResponse> {
     return this.emitWithResponse('match:esp-action', { ...extra, code, action, playerId: this.playerId });
+  }
+
+  islandAction(code: string, action: string, value: string | number | null = null): Promise<RoomResponse> {
+    return this.emitWithResponse('match:island-action', { code, action, value, playerId: this.playerId });
   }
 
   bingoChoose(code: string, option: number): Promise<RoomResponse> {

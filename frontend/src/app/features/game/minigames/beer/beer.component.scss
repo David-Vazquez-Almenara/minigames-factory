@@ -363,9 +363,36 @@
     justify-content: center;
   }
 
+  // En movil: columna estrecha (sin nombres), solo los 3 primeros y tu fila, para no tapar la barra.
   .standings {
     top: 150px;
-    width: 170px;
+    right: 8px;
+    width: auto;
+    padding: 3px 4px;
+    gap: 2px;
+    background-color: rgba(255, 247, 236, 0.75);
+    border-width: 2px;
+    border-radius: 10px;
+
+    .head {
+      font-size: 0.58rem;
+    }
+
+    .row {
+      grid-template-columns: 12px auto auto;
+      gap: 3px;
+      padding: 0 3px;
+      font-size: 0.66rem;
+
+      // El primer hijo es la cabecera: las filas empiezan en el 2.
+      &:nth-child(n + 5):not(.mine) {
+        display: none;
+      }
+    }
+
+    .name {
+      display: none;
+    }
   }
 }
 

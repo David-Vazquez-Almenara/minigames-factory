@@ -58,6 +58,8 @@ const laneZ = (lane: number) => (lane - 1.5) * LANE_WIDTH;
 export class CarsScene {
   private readonly renderer: ThreeModule.WebGLRenderer;
   private readonly scene: ThreeModule.Scene;
+  /** Niebla del escritorio (en movil se quita). */
+  private readonly desktopFog: ThreeModule.Fog;
   private readonly camera: ThreeModule.PerspectiveCamera;
   private readonly director: CameraDirector;
   private readonly walkers = new Map<string, Walker>();
@@ -96,8 +98,9 @@ export class CarsScene {
     this.renderer.outputColorSpace = T.SRGBColorSpace;
     this.scene = new T.Scene();
     this.scene.background = new T.Color('#bfe9ff');
-    this.scene.fog = new T.Fog('#bfe9ff', 40, 90);
-    this.camera = new T.PerspectiveCamera(FOV, 1, 0.1, 200);
+    this.desktopFog = new T.Fog('#bfe9ff', 40, 90);
+    this.scene.fog = this.desktopFog;
+    this.camera =new T.PerspectiveCamera(FOV, 1, 0.1, 200);
     this.director = new CameraDirector(T, this.camera);
     this.scratch = new T.Vector3();
     this.raycaster = new T.Raycaster();
@@ -547,6 +550,8 @@ export class CarsScene {
     const height = Math.max(1, this.host.clientHeight);
     this.renderer.setSize(width, height, false);
     this.director.setViewport(width, height, this.insets);
+    // En movil (pantalla estrecha o vertical) la camara se aleja mucho y la niebla lo tapaba todo: sin niebla.
+    this.scene.fog = width < 768 || width < height ? null : this.desktopFog;
   }
 
   private track<T extends { dispose: () => void }>(item: T): T {

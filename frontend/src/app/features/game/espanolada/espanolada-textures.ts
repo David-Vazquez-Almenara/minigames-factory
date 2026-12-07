@@ -90,7 +90,7 @@ function cellIcon(cell: EspCell): string {
 }
 
 /** Pinta una casilla: foto (o fondo de su ciudad), franja de color arriba, nombre y precio con borde negro. */
-function paintCell(canvas: HTMLCanvasElement, cell: EspCell, photo: HTMLImageElement | null): void {
+function paintCell(canvas: HTMLCanvasElement, cell: EspCell, photo: HTMLImageElement | null, ownerColor: string | null = null): void {
   const context = canvas.getContext('2d')!;
   const width = canvas.width;
   const height = canvas.height;
@@ -145,10 +145,27 @@ function paintCell(canvas: HTMLCanvasElement, cell: EspCell, photo: HTMLImageEle
     outlinedText(context, cell.subtitle, width / 2, height * 0.86, width * 0.9, width * 0.085, 2);
   }
 
-  // Borde de la casilla.
-  context.strokeStyle = '#000';
-  context.lineWidth = 6;
-  context.strokeRect(3, 3, width - 6, height - 6);
+  // Borde de la casilla: negro sin dueño; con dueño, del color de su camiseta (mas grueso, con un filo negro fuera).
+  if (ownerColor) {
+    context.strokeStyle = ownerColor;
+    context.lineWidth = 14;
+    context.strokeRect(9, 9, width - 18, height - 18);
+    context.strokeStyle = '#000';
+    context.lineWidth = 4;
+    context.strokeRect(2, 2, width - 4, height - 4);
+  } else {
+    context.strokeStyle = '#000';
+    context.lineWidth = 6;
+    context.strokeRect(3, 3, width - 6, height - 6);
+  }
+}
+
+/** Lo que hace falta para repintar una casilla (foto ya cargada y color del dueño actual). */
+interface CellPaint {
+  canvas: HTMLCanvasElement;
+  cell: EspCell;
+  photo: HTMLImageElement | null;
+  ownerColor: string | null;
 }
 
 /** Textura de una casilla (se repinta con la foto cuando carga). */
@@ -160,17 +177,33 @@ export function cellTexture(T: Three, cell: EspCell): ThreeModule.CanvasTexture 
   const texture = new T.CanvasTexture(canvas);
   texture.colorSpace = T.SRGBColorSpace;
   texture.anisotropy = 8;
+  const paint: CellPaint = { canvas, cell, photo: null, ownerColor: null };
+  texture.userData['paint'] = paint;
 
   if (cell.image) {
     void loadImage(cell.image).then((photo) => {
       if (photo) {
-        paintCell(canvas, cell, photo);
+        paint.photo = photo;
+        paintCell(canvas, cell, photo, paint.ownerColor);
         texture.needsUpdate = true;
       }
     });
   }
 
   return texture;
+}
+
+/** Cambia el color del marco de una casilla (null = sin dueño, marco negro). */
+export function setCellOwnerColor(texture: ThreeModule.CanvasTexture, ownerColor: string | null): void {
+  const paint = texture.userData['paint'] as CellPaint | undefined;
+
+  if (!paint || paint.ownerColor === ownerColor) {
+    return;
+  }
+
+  paint.ownerColor = ownerColor;
+  paintCell(paint.canvas, paint.cell, paint.photo, ownerColor);
+  texture.needsUpdate = true;
 }
 
 /** Textura de una esquina: Salida, Soto del Real, aparcar y "te pilla Hacienda". */

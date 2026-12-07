@@ -1,9 +1,9 @@
 import type * as ThreeModule from 'three';
 import { EspCell, EspanoladaPublicState } from '../../../core/services/socket.service';
-import { MiiRig, createFaceTexture } from '../../../shared/components/mii-stage/mii-rig';
+import { MiiMood, MiiRig, createFaceTexture } from '../../../shared/components/mii-stage/mii-rig';
 import { BOARD_TOP, BoardLayout, CELL_DEPTH, CORNER, boardLayout, sideCameraAngle, tokenSpot } from './espanolada-board';
 import { Kit, buildFeature, buildFlag, buildHouseMarker, buildLot, buildModel, createKit, modelHeight } from './espanolada-models';
-import { cellTexture, centerTexture, cornerTexture, diceFaceTexture, forSaleTexture } from './espanolada-textures';
+import { cellTexture, centerTexture, cornerTexture, diceFaceTexture, forSaleTexture, setCellOwnerColor } from './espanolada-textures';
 
 type Three = typeof ThreeModule;
 
@@ -50,6 +50,9 @@ interface Token {
   holder: ThreeModule.Group;
   rig: MiiRig;
   facing: number;
+  /** Reaccion al acabar su jugada (baile si gana, tristeza si pierde) hasta `reactionUntil` (reloj de la escena). */
+  reaction: MiiMood | null;
+  reactionUntil: number;
 }
 
 interface Parcel {
@@ -78,6 +81,8 @@ export class EspanoladaScene {
   private readonly parcels = new Map<number, Parcel>();
   private readonly houseMarkers = new Map<number, { count: number; group: ThreeModule.Group }>();
   private readonly cellGroups = new Map<number, ThreeModule.Group>();
+  /** Texturas de las casillas normales (para pintar el marco con el color del dueño). */
+  private readonly cellTextures = new Map<number, ThreeModule.CanvasTexture>();
   private readonly dice: Array<{ outer: ThreeModule.Group; inner: ThreeModule.Mesh }> = [];
   private readonly saleTexture: ThreeModule.Texture;
   private readonly resizeObserver: ResizeObserver;
@@ -169,6 +174,32 @@ export class EspanoladaScene {
     }));
   }
 
+  /** El jugador baila (ha ganado en su jugada) o se pone triste (ha perdido) unos segundos. */
+  react(playerId: string, mood: 'dance-big' | 'sad', seconds = 2.6): void {
+    const token = this.tokens.get(playerId);
+
+    if (token) {
+      token.reaction = mood;
+      token.reactionUntil = this.clock.getElapsedTime() + seconds;
+    }
+  }
+
+  /** Punto de la pantalla justo encima de la cabeza de un jugador (para el dinero que gana o pierde). */
+  headScreen(playerId: string): { x: number; y: number; visible: boolean } {
+    const token = this.tokens.get(playerId);
+
+    if (!token || !token.holder.visible) {
+      return { x: 0, y: 0, visible: false };
+    }
+
+    const vector = token.holder.position.clone().add(new this.T.Vector3(0, 0.85, 0)).project(this.camera);
+    return {
+      x: ((vector.x + 1) / 2) * this.host.clientWidth,
+      y: ((1 - vector.y) / 2) * this.host.clientHeight,
+      visible: vector.z < 1 && Math.abs(vector.x) < 1.1 && Math.abs(vector.y) < 1.1,
+    };
+  }
+
   /* -------------------------------- Montaje -------------------------------- */
 
   private buildBoard(): void {
@@ -193,6 +224,11 @@ export class EspanoladaScene {
       group.position.set(layout.center.x, BOARD_TOP + 0.004, layout.center.z);
       group.rotation.y = layout.angle;
       const texture = layout.corner ? cornerTexture(T, cell) : cellTexture(T, cell);
+
+      if (!layout.corner) {
+        this.cellTextures.set(layout.index, texture);
+      }
+
       const plane = new T.Mesh(new T.PlaneGeometry(layout.width - 0.02, layout.depth - 0.02), new T.MeshStandardMaterial({ map: texture, roughness: 0.75 }));
       plane.rotation.x = -Math.PI / 2;
       group.add(plane);
@@ -241,7 +277,7 @@ export class EspanoladaScene {
     rig.enter(this.clock.getElapsedTime());
     holder.add(rig.root);
     this.scene.add(holder);
-    const token: Token = { view, holder, rig, facing: 0 };
+    const token: Token = { view, holder, rig, facing: 0, reaction: null, reactionUntil: 0 };
     this.tokens.set(view.playerId, token);
     const player = this.state.players.find((entry) => entry.playerId === view.playerId);
     const spot = this.layout.cells[player?.position || 0].center;
@@ -274,6 +310,12 @@ export class EspanoladaScene {
       }
 
       this.syncHouses(cell);
+      // Marco de la casilla con el color de la camiseta del dueño (cambia en compras, tratos y quiebras).
+      const texture = this.cellTextures.get(cell.index);
+
+      if (texture) {
+        setCellOwnerColor(texture, cell.ownerId ? this.tokens.get(cell.ownerId)?.view.shirt || null : null);
+      }
     }
 
     for (const player of state.players) {
@@ -422,7 +464,8 @@ export class EspanoladaScene {
       token.facing += angleDiff(token.facing, pose.facing) * Math.min(1, delta * 10);
       holder.rotation.y = token.facing;
       const jumping = turn?.playerId === player.playerId && turn.rolledAt !== null && now - turn.rolledAt >= 0 && now - turn.rolledAt < 900;
-      token.rig.mood = pose.moving ? pose.kind : jumping ? 'happy' : 'idle';
+      const reacting = token.reaction && time < token.reactionUntil && !pose.moving;
+      token.rig.mood = pose.moving ? pose.kind : jumping ? 'happy' : reacting ? token.reaction! : 'idle';
       token.rig.update(time, delta, 'game');
 
       if (token === active) {

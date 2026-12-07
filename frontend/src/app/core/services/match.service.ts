@@ -265,6 +265,10 @@ export class MatchService {
     return this.socketService.espAction(lobbyId, action, extra);
   }
 
+  islandAction(lobbyId: string, action: string, value: string | number | null = null) {
+    return this.socketService.islandAction(lobbyId, action, value);
+  }
+
   bingoChoose(lobbyId: string, option: number) {
     return this.socketService.bingoChoose(lobbyId, option);
   }

@@ -1,0 +1,621 @@
+// Pantalla completa: la isla 3D de fondo y la interfaz encima.
+:host {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  color: #111;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.island {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  user-select: none;
+}
+
+// Cinematica de la casilla de maldad: fuera la interfaz (vuelve al acabar).
+.island > :not(.scene-host) {
+  transition: opacity 400ms ease;
+}
+
+.island.cinematic > :not(.scene-host) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Con la interfaz oculta tampoco sale el contador de pasos (los textos que suben sobre las cabezas si). */
+.island.cinematic .step-counter {
+  opacity: 0;
+}
+
+.scene-host {
+  position: absolute;
+  inset: 0;
+
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+}
+
+.fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+
+  ::ng-deep .fx-float {
+    position: absolute;
+    top: 0;
+    left: 0;
+    padding: 2px 10px;
+    font-size: 1.25rem;
+    font-weight: 1000;
+    white-space: nowrap;
+    color: #fff;
+    text-shadow: -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000;
+    will-change: transform, opacity;
+
+    &.up {
+      color: #7dff8a;
+    }
+
+    &.down {
+      color: #ff6b6b;
+    }
+  }
+}
+
+// Total de la tirada: sale encima de la cabeza y sube aqui arriba; baja con cada casilla (lo mueve el componente).
+.step-counter {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 74px;
+  padding: 2px 14px 6px;
+  line-height: 1;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-radius: 16px;
+  box-shadow: 0 4px 0 #000;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+
+  b {
+    font-size: 2.6rem;
+    font-weight: 1000;
+  }
+
+  small {
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: #555;
+    white-space: nowrap;
+  }
+
+  &.doubles {
+    background-color: #fff176;
+  }
+
+  &.done b {
+    color: #2e7d32;
+  }
+}
+
+.banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  padding: 6px 18px;
+  font-weight: 1000;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-radius: 999px;
+  box-shadow: 0 4px 0 #000;
+  transform: translateX(-50%);
+
+  &.mine {
+    background-color: #fff176;
+  }
+}
+
+// Penalizacion en marcha (crack bursatil): cartelito rojo a la izquierda.
+.penalty-box {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #fff;
+  background-color: #c62828;
+  border: 3px solid #000;
+  border-radius: 12px;
+  box-shadow: 0 4px 0 #000;
+  transform: translateY(-50%);
+
+  b {
+    font-size: 0.95rem;
+    font-weight: 1000;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  small {
+    margin-top: 2px;
+    font-size: 0.7rem;
+    font-weight: 900;
+    color: #ffcdd2;
+  }
+}
+
+.players {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  gap: 6px;
+  width: 260px;
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+}
+
+.player-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  background-color: rgba(255, 255, 255, 0.92);
+  border: 3px solid #000;
+  border-left: 8px solid var(--shirt);
+  border-radius: 12px;
+
+  &.turn {
+    background-color: #fff176;
+    box-shadow: 0 3px 0 #000;
+  }
+
+  .player-info {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+
+    b {
+      overflow: hidden;
+      font-size: 0.85rem;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    small {
+      font-size: 0.7rem;
+      font-weight: 700;
+      color: #555;
+    }
+  }
+
+  .player-flags {
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+
+  // Puesto en la clasificacion.
+  .place {
+    flex: 0 0 auto;
+    width: 26px;
+    font-size: 0.9rem;
+    font-weight: 1000;
+    text-align: center;
+
+    &.first {
+      color: #b8860b;
+    }
+  }
+
+  .tag {
+    margin-left: 4px;
+    padding: 0 5px;
+    font-size: 0.62rem;
+    font-style: normal;
+    font-weight: 900;
+    color: #000;
+    background-color: #e0e0e0;
+    border: 1px solid #000;
+    border-radius: 999px;
+
+    &.now {
+      background-color: #ffd23f;
+    }
+  }
+
+  // Barra de lo que lleva recorrido hasta el faro.
+  .progress {
+    display: block;
+    height: 5px;
+    margin-top: 2px;
+    overflow: hidden;
+    background-color: rgba(0, 0, 0, 0.12);
+    border-radius: 999px;
+
+    span {
+      display: block;
+      height: 100%;
+      background-color: var(--shirt);
+      transition: width 400ms ease;
+    }
+  }
+}
+
+.panel-title {
+  margin: 0;
+  padding: 2px 10px;
+  font-size: 0.8rem;
+  font-weight: 1000;
+  background-color: rgba(255, 255, 255, 0.92);
+  border: 2px solid #000;
+  border-radius: 999px;
+  justify-self: start;
+}
+
+// Minimapa (abajo a la izquierda).
+.minimap {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  width: 230px;
+  filter: drop-shadow(0 4px 0 #000);
+  pointer-events: auto;
+}
+
+.legend-button {
+  justify-self: end;
+  padding: 4px 12px;
+  font: inherit;
+  font-weight: 900;
+  cursor: pointer;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-radius: 999px;
+}
+
+.legend {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: grid;
+  gap: 4px;
+  width: min(420px, 90vw);
+  max-height: calc(100% - 24px);
+  padding: 12px;
+  overflow-y: auto;
+  font-size: 0.8rem;
+  background-color: #fffdf6;
+  border: 3px solid #000;
+  border-radius: 14px;
+  box-shadow: 0 4px 0 #000;
+  cursor: pointer;
+}
+
+.legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .swatch {
+    display: grid;
+    flex: 0 0 34px;
+    place-items: center;
+    height: 34px;
+    font-size: 0.85rem;
+    font-weight: 1000;
+    color: #fff;
+    text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;
+    border: 2px solid #000;
+    border-radius: 6px;
+  }
+}
+
+.center-card {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(560px, 92vw);
+  max-height: 80vh;
+  padding: 18px;
+  overflow-y: auto;
+  text-align: center;
+  background-color: #fff7ec;
+  border: 4px solid #000;
+  border-radius: 20px;
+  box-shadow: 0 6px 0 #000;
+  transform: translate(-50%, -50%);
+
+  h2 {
+    margin: 0;
+    font-size: 1.3rem;
+  }
+
+  &.choice {
+    top: auto;
+    bottom: 24px;
+    transform: translateX(-50%);
+  }
+
+  &.swap.done {
+    background-color: #fce4ec;
+  }
+}
+
+.order-list {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    background-color: #fff;
+    border: 2px solid #000;
+    border-radius: 10px;
+
+    &.penalty {
+      background-color: #ffcdd2;
+    }
+
+    &.mine {
+      background-color: #fff176;
+    }
+  }
+
+  .place {
+    width: 28px;
+    font-weight: 1000;
+  }
+
+  b {
+    flex: 1;
+    text-align: left;
+  }
+
+  .dice-text {
+    font-weight: 900;
+  }
+}
+
+.roll-panel {
+  position: absolute;
+  bottom: 28px;
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+}
+
+.roll-button {
+  display: grid;
+  justify-items: center;
+  padding: 10px 26px;
+  font: inherit;
+  font-size: 1.2rem;
+  font-weight: 1000;
+  cursor: pointer;
+  background-color: #ffd23f;
+  border: 4px solid #000;
+  border-radius: 16px;
+  box-shadow: 0 5px 0 #000;
+
+  small {
+    font-size: 0.75rem;
+    font-weight: 800;
+  }
+
+  &:active {
+    transform: translateY(3px);
+    box-shadow: 0 2px 0 #000;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+  }
+
+  // Tirar con el dado especial (del color del dado).
+  &.special {
+    font-size: 1rem;
+    color: var(--ink, #fff);
+    background-color: var(--die, #7e57c2);
+  }
+}
+
+// Dado a elegir: un boton por numero.
+.special-pick {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-weight: 900;
+  background-color: #fff;
+  border: 4px solid var(--die, #ffd54f);
+  border-radius: 16px;
+  box-shadow: 0 4px 0 #000;
+}
+
+.special-numbers {
+  display: flex;
+  gap: 6px;
+
+  button {
+    width: 40px;
+    height: 40px;
+    font: inherit;
+    font-size: 1.2rem;
+    font-weight: 1000;
+    cursor: pointer;
+    background-color: var(--die, #ffd54f);
+    border: 3px solid #000;
+    border-radius: 10px;
+  }
+}
+
+// Dado especial guardado (panel de jugadores).
+.special-chip {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 3px;
+  font-size: 0.7rem;
+  border: 2px solid #000;
+  border-radius: 5px;
+  vertical-align: middle;
+}
+
+.hint {
+  margin: 0;
+  padding: 4px 12px;
+  font-size: 0.85rem;
+  font-weight: 800;
+  background-color: rgba(255, 255, 255, 0.92);
+  border: 2px solid #000;
+  border-radius: 10px;
+}
+
+.roll-text,
+.gull-text {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  margin: 0;
+  padding: 6px 18px;
+  font-size: 1.4rem;
+  font-weight: 1000;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-radius: 14px;
+  transform: translateX(-50%);
+
+  b {
+    margin-left: 6px;
+    color: #e65100;
+  }
+}
+
+.gull-text {
+  top: 118px;
+  font-size: 1.1rem;
+  background-color: #ffcdd2;
+
+  &.win {
+    background-color: #c8e6c9;
+  }
+}
+
+.option-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.option {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 110px;
+  padding: 10px 14px;
+  font: inherit;
+  cursor: pointer;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-radius: 14px;
+  transition: transform 120ms ease;
+
+  .big {
+    font-size: 2rem;
+  }
+
+  &:hover:not(:disabled) {
+    transform: translateY(-3px);
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+
+  &.picked {
+    background-color: #fff176;
+    box-shadow: 0 0 0 3px #000;
+  }
+
+  &.broken {
+    background-color: #ffcdd2;
+  }
+
+  &.minigame {
+    width: 150px;
+    border-color: #000;
+    background-color: var(--accent, #fff);
+
+    img {
+      width: 100%;
+      aspect-ratio: 1;
+      object-fit: cover;
+      border-radius: 8px;
+    }
+  }
+}
+
+.countdown {
+  padding: 2px 12px;
+  font-weight: 900;
+  background-color: #fff;
+  border: 2px solid #000;
+  border-radius: 999px;
+}
+
+@media (max-width: 767px) {
+  .players {
+    top: auto;
+    right: 6px;
+    bottom: 6px;
+    width: 170px;
+    max-height: 40vh;
+  }
+
+  .player-row .player-flags {
+    display: none;
+  }
+
+  .minimap {
+    bottom: 6px;
+    left: 6px;
+    width: 140px;
+  }
+
+  .roll-panel {
+    bottom: 12px;
+    left: 38%;
+  }
+
+  .center-card.choice {
+    bottom: auto;
+    top: 64px;
+  }
+}

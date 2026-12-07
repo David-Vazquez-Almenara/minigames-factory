@@ -19,7 +19,9 @@ export type SoundEffect =
   | 'pop'
   | 'pump'
   | 'burst'
-  | 'horn';
+  | 'horn'
+  | 'money-up'
+  | 'money-down';
 
 /** Efectos de sonido grabados en assets/audio/efectos (se regeneran con scripts/generate-sfx.mjs). */
 export type SfxName =
@@ -68,7 +70,36 @@ export type SfxName =
   | 'error'
   | 'atrapar'
   | 'canonazo'
-  | 'silbido';
+  | 'silbido'
+  // La isla: eventos del tablero.
+  | 'madera-crujido'
+  | 'madera-rotura'
+  | 'grito-caida'
+  | 'chapoteo'
+  | 'patada'
+  | 'cancela-abrir'
+  | 'cofre-abrir'
+  | 'monedas'
+  | 'polvo'
+  | 'trombon-triste'
+  | 'escorpion'
+  | 'retumbar'
+  | 'geiser'
+  | 'golpe-tierra'
+  | 'roca-rodar'
+  | 'jadeo'
+  | 'aleteo'
+  | 'viento'
+  | 'gaviota'
+  // La isla: casillas del tablero.
+  | 'ola'
+  | 'hojas'
+  | 'corcho'
+  | 'magia'
+  | 'trueno'
+  | 'tornado'
+  | 'ronquido'
+  | 'espadas';
 
 /** Control de un efecto en curso (para cortarlo, p. ej. el silbido del barril al frenarlo). */
 export interface SfxHandle {
@@ -168,6 +199,33 @@ const SFX_GAIN: Record<SfxName, number> = {
   atrapar: 0.7,
   canonazo: 1.1,
   silbido: 0.6,
+  'madera-crujido': 0.6,
+  'madera-rotura': 1,
+  'grito-caida': 0.45,
+  chapoteo: 0.7,
+  patada: 0.85,
+  'cancela-abrir': 0.9,
+  'cofre-abrir': 0.8,
+  monedas: 0.6,
+  polvo: 0.6,
+  'trombon-triste': 0.55,
+  escorpion: 0.6,
+  retumbar: 0.9,
+  geiser: 0.9,
+  'golpe-tierra': 0.9,
+  'roca-rodar': 0.9,
+  jadeo: 0.6,
+  aleteo: 0.6,
+  viento: 0.7,
+  gaviota: 0.5,
+  ola: 0.8,
+  hojas: 0.6,
+  corcho: 0.7,
+  magia: 0.55,
+  trueno: 0.9,
+  tornado: 0.8,
+  ronquido: 0.5,
+  espadas: 0.6,
 };
 const SFX_NAMES = Object.keys(SFX_GAIN) as SfxName[];
 // Si un efecto aun no se ha descargado al pedirlo, solo se reproduce si llega a tiempo (si no, ya no viene a cuento).
@@ -531,6 +589,28 @@ export class AudioService {
     return loading;
   }
 
+  /**
+   * Salida de efectos para sonidos hechos a medida (p. ej. la cinematica de La isla): el contexto de audio y el nodo
+   * al que conectarlos, ya con el volumen de efectos. null si los efectos estan silenciados o el audio no esta listo.
+   */
+  effectsBus(): { context: AudioContext; output: AudioNode; noise: AudioBuffer } | null {
+    const volume = this.effectsVolume();
+
+    if (volume <= 0) {
+      return null;
+    }
+
+    const context = this.ensureContext();
+
+    if (!context || !this.master || context.state !== 'running') {
+      return null;
+    }
+
+    this.lastAnyEffectAt = performance.now();
+    this.master.gain.setValueAtTime(volume * EFFECTS_HEADROOM, context.currentTime);
+    return { context, output: this.master, noise: this.getNoiseBuffer(context) };
+  }
+
   /** Motor de coche que se acerca y se aleja: sube de volumen y de tono y despues se apaga poco a poco. */
   playEngine(durationMs: number): void {
     const volume = this.effectsVolume();
@@ -665,6 +745,16 @@ export class AudioService {
           this.tone(context, at + start, { frequency: 392, duration: 0.24, type: 'square', gain: 0.22 });
           this.tone(context, at + start, { frequency: 494, duration: 0.24, type: 'square', gain: 0.18 });
         }
+        break;
+      case 'money-up':
+        // Moneda: "cling" de dos notas agudas.
+        this.tone(context, at, { frequency: 1318, duration: 0.08, type: 'square', gain: 0.16 });
+        this.tone(context, at + 0.07, { frequency: 1976, duration: 0.28, type: 'square', gain: 0.14 });
+        break;
+      case 'money-down':
+        // Dinero que se va: dos notas que bajan.
+        this.tone(context, at, { frequency: 523, endFrequency: 440, duration: 0.14, type: 'triangle', gain: 0.4 });
+        this.tone(context, at + 0.13, { frequency: 392, endFrequency: 262, duration: 0.3, type: 'triangle', gain: 0.38 });
         break;
     }
   }

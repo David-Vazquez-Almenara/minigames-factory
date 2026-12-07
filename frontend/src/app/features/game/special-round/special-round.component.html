@@ -1,8 +1,14 @@
+<!-- Sin ronda (al acabar, justo antes de volver a la partida) no se pinta nada. -->
+@if (specialRound()) {
 <section class="special-round-screen" aria-label="Ronda de minijuego">
   <header class="special-title" [class.compact]="stage() !== 'intro'">
     <h1>Minijuego</h1>
-    <p>{{ match()?.mode === 'bingo' ? 'Bingo · Quien gane elige número' : 'Ronda ' + specialRound()?.roundNumber + ' de ' + match()?.totalRounds }}</p>
+    <p>{{ match()?.mode === 'bingo' ? 'Bingo · Quien gane elige número' : match()?.mode === 'island' ? 'La isla · ' + (islandDuel()?.text || 'Ronda ' + match()?.island?.round) : 'Ronda ' + specialRound()?.roundNumber + ' de ' + match()?.totalRounds }}</p>
   </header>
+
+  @if (islandDuel()?.watching) {
+  <p class="island-watching" role="status">👀 Estás mirando · {{ islandDuel()?.text }}</p>
+  }
 
   @if (stage() === 'explanation') {
   <section class="special-explanation" aria-live="polite">
@@ -211,7 +217,8 @@
       }
     }
   </main>
-  } @else if (stage() === 'game') {
+  } @else if (stage() === 'game' && specialRound()?.minigameId) {
+  <!-- Al acabar, la ronda desaparece un instante antes de cambiar de pantalla: entonces no se pinta nada. -->
   <main class="minigame-container">
     @switch (specialRound()?.minigameId) {
       @case ('math-operations') {
@@ -278,3 +285,4 @@
   <p class="auto-scoreboard" [class.over-fullscreen]="stage() === 'game' && isFullscreen()">El marcador se abre en {{ autoScoreboard.seconds() }}s</p>
   }
 </section>
+}

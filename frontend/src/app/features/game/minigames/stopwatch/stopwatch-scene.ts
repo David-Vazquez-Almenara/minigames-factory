@@ -12,6 +12,25 @@ const PLAYER_Z = -0.15;
 const PRESS_MS = 260;
 const FOV = 40;
 
+/** Donde va cada atril (con su jugador): posicion del grupo y escala. */
+interface SlotPlace {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  visible: boolean;
+}
+
+/**
+ * En movil (pantalla vertical) no caben los 4 atriles en fila: el tuyo va delante y en el centro, y los demas mas
+ * pequeños a los lados (el tercero, en un escalon mas alto y atras a la izquierda).
+ */
+const MOBILE_OTHERS: Array<Omit<SlotPlace, 'visible'>> = [
+  { x: -1.75, y: 0, z: -0.6, scale: 0.6 },
+  { x: 1.75, y: 0, z: -0.6, scale: 0.6 },
+  { x: -1.55, y: 0.95, z: -2.4, scale: 0.55 },
+];
+
 export interface StopwatchPlayerView {
   playerId: string;
   name: string;
@@ -44,6 +63,12 @@ export class StopwatchScene {
   private readonly resizeObserver: ResizeObserver;
   private readonly contestants = new Map<string, Contestant>();
   private readonly buttons: ThreeModule.Mesh[] = [];
+  /** Un grupo por atril (cuerpo, tapa, pantalla y boton) para moverlo y escalarlo entero. */
+  private readonly podiums: ThreeModule.Group[] = [];
+  private readonly occupied: boolean[] = [];
+  private localSlot = -1;
+  private mobile = false;
+  private layoutApplied = false;
   private readonly wheel: ThreeModule.Mesh;
   private readonly scratch: ThreeModule.Vector3;
   private frameHandle = 0;
@@ -77,8 +102,14 @@ export class StopwatchScene {
     this.buildPodiums();
 
     seats.slice(0, PODIUM_COUNT).forEach((view, slot) => {
+      this.occupied[slot] = Boolean(view);
+
       if (!view) {
         return;
+      }
+
+      if (view.isLocal) {
+        this.localSlot = slot;
       }
 
       const rig = new MiiRig(T, view.shirt);
@@ -218,19 +249,59 @@ export class StopwatchScene {
     const white = this.track(new T.MeshStandardMaterial({ color: '#fff7ec', roughness: 0.5 }));
 
     PODIUM_X.forEach((x, slot) => {
+      const group = new T.Group();
+      group.position.x = x;
       const color = this.track(new T.MeshStandardMaterial({ color: PODIUM_COLORS[slot], roughness: 0.45 }));
       const base = new T.Mesh(body, color);
-      base.position.set(x, 0.52, PODIUM_Z);
+      base.position.set(0, 0.52, PODIUM_Z);
       const lid = new T.Mesh(top, white);
-      lid.position.set(x, 1.1, PODIUM_Z);
+      lid.position.set(0, 1.1, PODIUM_Z);
       // Pantalla del atril (el texto va encima en HTML) y el boton rojo para parar.
       const panel = new T.Mesh(screen, dark);
-      panel.position.set(x, 0.62, PODIUM_Z + 0.46);
+      panel.position.set(0, 0.62, PODIUM_Z + 0.46);
       const button = new T.Mesh(buttonGeometry, this.track(new T.MeshStandardMaterial({ color: '#e8262b', roughness: 0.35, emissive: '#3a0000' })));
-      button.position.set(x, 1.22, PODIUM_Z + 0.15);
+      button.position.set(0, 1.22, PODIUM_Z + 0.15);
       this.buttons.push(button);
-      this.scene.add(base, lid, panel, button);
+      group.add(base, lid, panel, button);
+      this.podiums.push(group);
+      this.scene.add(group);
     });
+  }
+
+  /** Sitio de cada atril: en fila (escritorio) o el tuyo en el centro y el resto a los lados (movil). */
+  private slotPlace(slot: number): SlotPlace {
+    if (!this.mobile || this.localSlot < 0) {
+      return { x: PODIUM_X[slot], y: 0, z: 0, scale: 1, visible: true };
+    }
+
+    if (slot === this.localSlot) {
+      return { x: 0, y: 0, z: 0.6, scale: 1, visible: true };
+    }
+
+    // Los demas ocupados, por orden, a los lados; los atriles vacios no se ven.
+    const others = PODIUM_X.map((_x, index) => index).filter((index) => index !== this.localSlot && this.occupied[index]);
+    const order = others.indexOf(slot);
+    return order < 0 ? { x: 0, y: 0, z: -10, scale: 0.5, visible: false } : { ...MOBILE_OTHERS[order], visible: true };
+  }
+
+  /** Coloca atriles y jugadores segun el modo (se llama al cambiar el tamaño). */
+  private applyLayout(): void {
+    this.podiums.forEach((group, slot) => {
+      const place = this.slotPlace(slot);
+      group.position.set(place.x, place.y, place.z);
+      group.scale.setScalar(place.scale);
+      group.visible = place.visible;
+    });
+
+    for (const contestant of this.contestants.values()) {
+      const place = this.slotPlace(contestant.slot);
+      const rig = contestant.rig;
+      rig.baseScale = place.scale;
+      rig.root.position.x = place.x;
+      rig.root.position.z = place.z + PLAYER_Z * place.scale;
+      rig.targetX = place.x;
+      rig.baseY = place.y + 0.42 * place.scale;
+    }
   }
 
   /* ---------------------------------- Bucle --------------------------------- */
@@ -259,8 +330,8 @@ export class StopwatchScene {
       this.buttons[contestant.slot].position.y = 1.22 - (pushing ? Math.sin(Math.PI * press) * 0.06 : 0);
     }
 
-    this.camera.position.set(0, 2.55, 8.6);
-    this.camera.lookAt(0, 1.55, 0);
+    this.camera.position.set(0, this.mobile ? 2.75 : 2.55, 8.6);
+    this.camera.lookAt(0, this.mobile ? 1.7 : 1.55, 0);
     this.renderer.render(this.scene, this.camera);
     this.placeLabels();
   }
@@ -273,8 +344,17 @@ export class StopwatchScene {
     for (const label of Array.from(this.labelLayer.querySelectorAll<HTMLElement>('[data-sw-label]'))) {
       const [kind, slotText] = (label.dataset['swLabel'] || '').split(':');
       const slot = Number(slotText);
-      const vector = this.scratch.set(PODIUM_X[slot] ?? 0, kind === 'screen' ? 0.62 : 0.12, PODIUM_Z + 0.5).project(this.camera);
-      label.style.opacity = vector.z < 1 ? '1' : '0';
+      const group = this.podiums[slot];
+
+      if (!group) {
+        continue;
+      }
+
+      // Punto de la pantalla del atril en el mundo (el atril puede estar movido y escalado en movil).
+      const vector = group.localToWorld(this.scratch.set(0, kind === 'screen' ? 0.62 : 0.12, PODIUM_Z + 0.5)).project(this.camera);
+      label.style.opacity = group.visible && vector.z < 1 ? '1' : '0';
+      // En movil, los textos de los atriles pequeños tambien se achican.
+      label.style.fontSize = group.scale.x < 1 ? '0.7em' : '';
       label.style.transform = `translate(${((vector.x + 1) / 2) * width}px, ${((1 - vector.y) / 2) * height}px) translate(-50%, -50%)`;
     }
   }
@@ -286,6 +366,13 @@ export class StopwatchScene {
     this.camera.aspect = width / height;
     this.camera.fov = width / height < 1 ? 70 : FOV;
     this.camera.updateProjectionMatrix();
+    const mobile = width / height < 1;
+
+    if (mobile !== this.mobile || !this.layoutApplied) {
+      this.mobile = mobile;
+      this.layoutApplied = true;
+      this.applyLayout();
+    }
   }
 
   private track<T extends { dispose: () => void }>(item: T): T {

@@ -64,6 +64,13 @@
           <small>Monopoly en 3D con calles de Jerez, Sevilla, Barcelona y Madrid. Gana el último que no se arruine. 2 a 8 jugadores.</small>
         </span>
       </button>
+      <button class="mode-card island-card" type="button" (click)="chooseMode('island')">
+        <span class="mode-icon" aria-hidden="true">🏝️</span>
+        <span class="mode-text">
+          <strong>La isla</strong>
+          <small>Tablero en espiral hasta el faro: dados, casillas trampa, desafíos y un minijuego cada ronda. Gana el primero que derrote a la gaviota.</small>
+        </span>
+      </button>
     </div>
 
     <div class="action-row">
@@ -75,6 +82,17 @@
     <div class="settings-grid">
       @if (bingoMode()) {
       <ng-container *ngTemplateOutlet="bingoSummary" />
+      <ng-container *ngTemplateOutlet="settingsFields" />
+      } @else if (islandMode()) {
+      <div class="game-summary island-summary">
+        <span class="summary-icon" aria-hidden="true">🏝️</span>
+        <div>
+          <strong>La isla</strong>
+          <small>Todos tiran los dados por turnos y, al acabar la ronda, se juega uno de estos minijuegos: el último tira solo
+            1 dado en la siguiente. Hay duelos, 1 contra todos, trampas y desafíos. Sin límite de rondas: gana quien llegue al
+            faro y le gane a la gaviota.</small>
+        </div>
+      </div>
       <ng-container *ngTemplateOutlet="settingsFields" />
       } @else if (monopolyMode()) {
       <div class="game-summary monopoly-summary">
@@ -139,6 +157,8 @@
         <b>Bingo</b> · Jugadores en lobby: {{ lobby()?.players?.length || 0 }}
         } @else if (lobby()?.settings?.mode === 'monopoly') {
         <b>Monopoly</b> · Jugadores en lobby: {{ lobby()?.players?.length || 0 }}/8
+        } @else if (lobby()?.settings?.mode === 'island') {
+        <b>La isla</b> · Jugadores en lobby: {{ lobby()?.players?.length || 0 }}
         } @else {
         Jugadores en lobby: {{ lobby()?.players?.length || 0 }} · {{ lobby()?.settings?.rounds }} rondas
         }
@@ -239,6 +259,8 @@
         } @else {
         @if (lobby()?.settings?.mode === 'monopoly') {
         <p>Juego propio: <b>Monopoly</b> (de 2 a 8 jugadores).</p>
+        } @else if (lobby()?.settings?.mode === 'island') {
+        <p>Juego propio: <b>La isla</b>. Minijuegos entre rondas:</p>
         } @else if (lobby()?.settings?.mode !== 'bingo') {
         <p>Rondas: {{ lobby()?.settings?.rounds }}</p>
         } @else {
@@ -302,7 +324,7 @@
 </ng-template>
 
 <ng-template #settingsFields>
-  @if (!bingoMode()) {
+  @if (!bingoMode() && !islandMode()) {
   <label class="field compact">
     <span>Número de rondas</span>
     <select [ngModel]="settings().rounds" (ngModelChange)="updateRounds($event)">

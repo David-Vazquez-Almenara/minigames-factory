@@ -288,7 +288,8 @@ export class ScoreboardComponent implements OnDestroy {
       return 'translateY(0)';
     }
 
-    return `translateY(${(row.previousPosition - row.position) * 80}px)`;
+    // 48px de fila + 8px de hueco (ver .score-row y .score-list).
+    return `translateY(${(row.previousPosition - row.position) * 56}px)`;
   }
 
   rowOpacity(row: AnimatedScoreboardEntry): string {

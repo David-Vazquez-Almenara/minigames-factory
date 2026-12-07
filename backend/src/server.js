@@ -38,6 +38,7 @@ const allowedOrigins = CLIENT_ORIGIN.split(',')
 
 const IMPOSTOR_WORDS = require('./data/impostor-words.json').entries;
 const ESP = require('./data/espanolada');
+const ISL = require('./data/island');
 const WHO_QUESTIONS = require('./data/who-questions.json').questions;
 const QUIZ_QUESTIONS = require('./data/quiz-questions.json').questions;
 
@@ -74,7 +75,7 @@ const IMPOSTOR_NO_EJECTION_MS = 10500;
 const IMPOSTOR_INNOCENT_POINTS = 20;
 const IMPOSTOR_INNOCENT_MIN_POINTS = 5;
 // Tipos de partida: la ruleta de minijuegos o un juego propio completo (de momento, El Impostor).
-const GAME_MODES = ['minigames', 'impostor', 'bingo', 'monopoly'];
+const GAME_MODES = ['minigames', 'impostor', 'bingo', 'monopoly', 'island'];
 // La Españolada (modo 'monopoly') admite como mucho 8 jugadores.
 const ESP_MAX_PLAYERS = 8;
 // Juego propio: rondas de palabras seguidas con la misma palabra antes de cambiarla.
@@ -655,6 +656,35 @@ function shiftMatchDeadlines(room, shiftMs) {
     }
   }
 
+  // La isla: plazos, tiradas, movimientos y textos en curso.
+  const island = room.match?.island;
+
+  if (island && shiftMs) {
+    const shift = (object, key) => object && object[key] && (object[key] += shiftMs);
+    shift(island, 'stageEndsAt');
+    island.orderRolls.forEach((roll) => shift(roll, 'at'));
+    island.fx.forEach((entry) => shift(entry, 'at'));
+    const turn = island.turn;
+
+    if (turn) {
+      shift(turn, 'deadline');
+      shift(turn.roll, 'at');
+      shift(turn.choice, 'deadline');
+      shift(turn.gull, 'at');
+      shift(turn.gull, 'deadline');
+      shift(turn.gate, 'at');
+      shift(turn.gate, 'deadline');
+      shift(turn.show, 'at');
+      shift(turn.swap, 'at');
+      shift(turn.rock, 'at');
+      turn.moves.forEach((move) => shift(move, 'startsAt'));
+
+      if (turn.choice?.result?.at) {
+        turn.choice.result.at += shiftMs;
+      }
+    }
+  }
+
   const specialRound = room.match?.specialRound;
 
   if (!specialRound || !shiftMs) {
@@ -788,6 +818,7 @@ function toMatchState(room) {
     specialRound: toPublicSpecialRound(room.match.specialRound),
     bingo: toPublicBingo(room.match.bingo),
     espanolada: toPublicEspanolada(room.match.espanolada),
+    island: toPublicIsland(room.match.island),
     serverTime: Date.now(),
   };
 }
@@ -1100,12 +1131,13 @@ function chooseMinigame(room, candidates) {
   return randomItem(pool);
 }
 
-function startRoulette(room) {
+/** `optionsOverride`: solo esos minijuegos (los duelos de La isla, que no valen todos). */
+function startRoulette(room, optionsOverride = null) {
   if (!room.match) {
     return;
   }
 
-  const options = getAvailableMinigames(room);
+  const options = optionsOverride || getAvailableMinigames(room);
 
   if (!options.length) {
     finishMatch(room);
@@ -1144,7 +1176,9 @@ function startSpecialRound(room, minigameId) {
   const catalogEntry = MINIGAMES.find((entry) => entry.id === minigameId) || MINIGAMES[0];
   // El juego propio de El Impostor tiene sus propias reglas (votos anonimos, palabra nueva) y asi se explican.
   const minigame = room.match.mode === 'impostor' ? { ...catalogEntry, description: IMPOSTOR_GAME_DESCRIPTION } : catalogEntry;
-  const participantIds = getActivePlayers(room).map((player) => player.id);
+  // Duelos de La isla: solo juegan los elegidos (el resto mira).
+  const forcedIds = (room.match.forcedParticipantIds || []).filter((playerId) => room.players.get(playerId)?.active);
+  const participantIds = forcedIds.length ? forcedIds : getActivePlayers(room).map((player) => player.id);
   const startedAt = Date.now();
   // Si el minijuego ya se jugo en esta partida, la explicacion dura lo minimo: ya la conocen.
   const playedMinigameIds = room.match.playedMinigameIds || (room.match.playedMinigameIds = new Set());
@@ -1301,6 +1335,12 @@ function enterMinigameScoreboard(room) {
     return;
   }
 
+  // La isla: sin marcador, vuelta al tablero (dados de la siguiente ronda o premio del duelo).
+  if (room.match.mode === 'island' && room.match.island) {
+    finishIslandMinigame(room);
+    return;
+  }
+
   clearAllRoomTimers(room);
   room.match.phase = 'scoreboard';
   room.match.scoreboard = null;
@@ -1322,7 +1362,7 @@ function advanceToNextRound(room) {
   }
 
   // Bingo: al marcador solo se llega al final (tras cantar bingo).
-  if (room.match.mode === 'bingo' || room.match.mode === 'monopoly' || room.match.roundNumber >= room.match.totalRounds) {
+  if (['bingo', 'monopoly', 'island'].includes(room.match.mode) || room.match.roundNumber >= room.match.totalRounds) {
     finishMatch(room);
   } else {
     startNextRound(room);
@@ -1339,6 +1379,15 @@ function startNextRound(room) {
   if (room.match.mode === 'monopoly') {
     if (!room.match.espanolada) {
       setupEspanolada(room);
+    }
+
+    return;
+  }
+
+  // La isla: una sola partida; los minijuegos salen entre rondas desde el propio tablero.
+  if (room.match.mode === 'island') {
+    if (!room.match.island) {
+      setupIsland(room);
     }
 
     return;
@@ -1857,6 +1906,1762 @@ function enterOwnGameScoreboard(room, results) {
 }
 
 /* ------------------------------------------------------------------ */
+/* La isla (juego propio de tablero con minijuegos)                    */
+/* ------------------------------------------------------------------ */
+// Al empezar todos tiran 2 dados para el orden. Cada ronda tiran todos por turnos (2 dados; 1 el ultimo del minijuego
+// anterior o quien quedo en negativo) y despues se juega un minijuego (ruleta, o lo elige el ultimo si va descolgado).
+// Dobles: un dado mas, y otro mientras siga saliendo el mismo numero. Gana el primero que llega al faro y le gana la
+// tirada a la gaviota. El podio es el orden de llegada (los demas, por lo lejos que hayan llegado).
+
+const ISL_ORDER_MS = 12000;
+const ISL_ORDER_SHOW_MS = 5000;
+const ISL_ROLL_MS = 15000;
+const ISL_CHOICE_MS = 15000;
+const ISL_PICK_MS = 20000;
+const ISL_STEP_MS = 340;
+const ISL_RUN_STEP_MS = 250;
+// Igual que los dados del Monopoly: botan y se quedan de cara a los 2,35 s; cada dado de dobles sale 1,1 s despues.
+const ISL_DICE_SETTLE_MS = 2350;
+const ISL_CHAIN_MS = 1100;
+const ISL_AFTER_DICE_MS = 700;
+const ISL_FX_MS = 1700;
+const ISL_PAUSE_MS = 1400;
+const ISL_BANNER_MS = 2600;
+const ISL_RESULT_MS = 5500;
+const ISL_FINISH_MS = 6500;
+const ISL_SWAP_SPIN_MS = 3200;
+// Animaciones de los eventos con los jugadores (las del cliente: island-events e island-tile-events). Lo que dura cada
+// una en la partida, medido con el propio codigo de las animaciones; el cliente ajusta su tiempo a esto.
+const ISL_SHOW_MS = {
+  bridgeSafe: 16036,
+  bridgeBroken: 30554,
+  gateOpen: 7878,
+  gateShut: 7778,
+  chests: 6496,
+  geyser: 9440,
+  boulders: 13376,
+  gull: 9800,
+  forward: 6000,
+  back: 6100,
+  whirl: 7150,
+  shortcut: 5700,
+  lucky: 5000,
+  unlucky: 8600,
+  unluckyStay: 6800,
+  duel: 5700,
+  versus: 5700,
+  swap: 9700,
+  bar: 9100,
+};
+// Margen para que llegue el estado a todos antes de que empiece la animacion.
+const ISL_SHOW_DELAY_MS = 250;
+// Tiempo para tirar el dado de la cancela (si no, se tira solo).
+const ISL_GATE_ROLL_MS = 12000;
+// Tiempo para tirar contra la gaviota (si no, se tira solo).
+const ISL_GULL_ROLL_MS = 12000;
+// Tirolina (de una casilla a la otra colgado del cable).
+const ISL_ZIP_MS = 3600;
+// Mono ladron: roba al rival, corre hasta el del turno y le da el dado (igual que la animacion del cliente).
+const ISL_MONKEY_MS = 7600;
+// Iman: vibra y a los 2,2 s sale volando el rival hasta la casilla del del turno (tarda 1,4 s); luego, mareado.
+const ISL_MAGNET_PULL_MS = 2200;
+const ISL_MAGNET_FLY_MS = 1400;
+const ISL_MAGNET_MS = 5400;
+// Dado de la fortuna (casilla): dado verde con estas caras.
+const ISL_FORTUNE_FACES = [-5, -5, 0, 6, 6, 10];
+/*
+ * Casilla de maldad: un evento malvado al azar que afecta a todos, con su cinematica (los tiempos son los mismos que
+ * los de la cinematica del cliente: island-cinematic.ts). De momento solo hay uno: el bombardeo (torre de control,
+ * caza y pasada de bombas por la isla; despues todos retroceden 15 casillas, sin pasar de la salida).
+ */
+/** Probabilidad de que, al acabar un minijuego, todos se lleven un dado especial al azar. */
+const ISL_MINIGAME_GIFT_CHANCE = 0.15;
+/**
+ * Eventos de la casilla de maldad (al empezar la partida se elige uno al azar y es el que hace la casilla toda la
+ * partida): el bombardeo (todos retroceden 15) y el crack bursatil (durante 3 rondas los dados mueven la mitad y los
+ * efectos negativos cuentan el doble). Los tiempos son los de las cinematicas del cliente.
+ */
+const ISL_EVIL_EVENTS = [
+  { kind: 'bombing', ms: 30700, blastMs: 24500, back: 15 },
+  { kind: 'crash', ms: 46800, ruleMs: 36000, rounds: 3 },
+];
+// Lo que tarda cada casilla de la voladura (todos salen despedidos hacia atras a la vez).
+const ISL_BLAST_STEP_MS = 110;
+/*
+ * Dados especiales: se consiguen en las casillas dado (y con el mono ladron). Cada jugador guarda uno como mucho (si
+ * le toca otro, lo cambia). En su turno puede tirarlo en lugar de uno de los normales: tira uno normal + el especial
+ * (tambien el ultimo, que solo tenia uno). Solo el espejo hace dobles; los dados extra del chiringuito se guardan.
+ */
+const ISL_SPECIAL_DICE = {
+  alto: { name: 'alto', weight: 18, faces: [4, 4, 5, 5, 6, 6] },
+  lento: { name: 'lento', weight: 16, faces: [1, 1, 2, 2, 3, 3] },
+  doce: { name: 'de 12', weight: 16, faces: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+  todo: { name: 'todo o nada', weight: 12, faces: [0, 0, 0, 10, 10, 10] },
+  espejo: { name: 'espejo', weight: 12, faces: null },
+  elegir: { name: 'a elegir', weight: 4, faces: null },
+  pirata: { name: 'pirata', weight: 12, faces: [-3, -2, -1, 8, 9, 10] },
+  ladron: { name: 'del ladrón', weight: 10, faces: [1, 2, 3, 4, 5, 6] },
+};
+// Tras el minijuego, tiempo para que se vea la isla otra vez (cambio de pantalla) antes de mover a nadie.
+const ISL_RETURN_MS = 1400;
+// El ultimo elige minijuego entre 3 si va a esta distancia (o mas) del penultimo.
+const ISL_FAR_BEHIND = 10;
+// Cancela del cortijo: se tira un dado y hay que sacar este numero o menos; cada intento (de quien sea) sube uno.
+// Probabilidad de que el puente se rompa al cruzarlo.
+const ISL_BRIDGE_BREAK = 0.35;
+// Desprendimiento: casillas que baja la roca; todos los que esten en su camino corren hasta la de abajo del todo.
+const ISL_ROCK_BACK = 13;
+// Minijuegos que no valen para un duelo o un 1 contra todos (cuentan con todos los de la sala o son de grupo).
+const ISL_SOLO_EXCLUDED = ['math-operations', 'paint', 'impostor', 'ten-but', 'pinturillo', 'who'];
+
+function setupIsland(room) {
+  const ids = getActivePlayers(room).map((player) => player.id);
+  const now = Date.now();
+
+  room.match.phase = 'island';
+  room.match.island = {
+    tiles: ISL.buildBoard(),
+    gateOpen: false,
+    // Intentos de abrir la cancela (el primero necesita un 2 o menos, el siguiente un 3 o menos... hasta 6).
+    gateAttempts: 0,
+    bridgeBroken: false,
+    // La roca solo cae una vez por partida.
+    rockUsed: false,
+    // Los cofres se barajan al empezar la partida y solo se abren una vez.
+    chests: shuffle(['+5', '0', '-4']),
+    chestsUsed: false,
+    // Lo que hace la casilla de maldad en esta partida y la penalizacion del crack bursatil (si ha salido).
+    evilEvent: randomItem(ISL_EVIL_EVENTS).kind,
+    marketCrash: null,
+    players: new Map(ids.map((id) => [id, { position: 0, diceNext: 2, bonusDice: 0, singleNext: false, skipNext: false, shield: false, specialDice: [] }])),
+    order: [],
+    stage: 'order',
+    stageEndsAt: now + ISL_ORDER_MS,
+    orderRolls: new Map(),
+    round: 0,
+    turnIndex: 0,
+    turn: null,
+    seq: 0,
+    fx: [],
+    pick: null,
+    minigame: null,
+    lastMinigame: null,
+    winnerId: null,
+    results: null,
+  };
+  setRoomTimer(room, 'island', room.match.island.stageEndsAt, () => islCloseOrder(room));
+  emitMatchState(room);
+}
+
+function toPublicIsland(game) {
+  if (!game) {
+    return null;
+  }
+
+  return {
+    tiles: game.tiles,
+    gateOpen: game.gateOpen,
+    bridgeBroken: game.bridgeBroken,
+    chestsUsed: game.chestsUsed,
+    rockUsed: game.rockUsed,
+    order: game.order,
+    stage: game.stage,
+    stageEndsAt: game.stageEndsAt,
+    round: game.round,
+    players: [...game.players.entries()].map(([playerId, player]) => ({ playerId, ...player })),
+    orderRolls: [...game.orderRolls.entries()].map(([playerId, roll]) => ({ playerId, ...roll })),
+    turn: game.turn,
+    fx: game.fx,
+    pick: game.pick,
+    lastMinigame: game.lastMinigame,
+    winnerId: game.winnerId,
+    results: game.results,
+    goal: ISL.GOAL,
+    gateTarget: islGateTarget(game),
+    farBehind: ISL_FAR_BEHIND,
+    marketCrash: islCrashActive(game) ? { untilRound: game.marketCrash.untilRound, at: game.marketCrash.at } : null,
+  };
+}
+
+/** Un temporizador por partida: cada paso de la jugada programa el siguiente. */
+function islLater(room, at, callback) {
+  setRoomTimer(room, 'island', at, callback);
+}
+
+function islDie() {
+  return 1 + crypto.randomInt(6);
+}
+
+/** Tirada: `count` dados; con dobles en los dos primeros, uno mas mientras siga saliendo el mismo numero. */
+function islRollDice(count) {
+  const dice = Array.from({ length: count }, islDie);
+  return { dice, base: count, chained: count >= 2 && dice[0] === dice[1] ? islChain(dice) : 0 };
+}
+
+/** Dobles: anade dados mientras siga saliendo el mismo numero (devuelve cuantos ha anadido). */
+function islChain(dice) {
+  let chained = 0;
+  let last = dice[1];
+
+  while (chained < 6) {
+    const next = islDie();
+    dice.push(next);
+    chained += 1;
+
+    if (next !== last) {
+      break;
+    }
+
+    last = next;
+  }
+
+  return chained;
+}
+
+/** Tirada con dado especial: uno normal + el especial (el espejo copia al normal y hace dobles). */
+function islRollSpecial(kind, chosen) {
+  const normal = islDie();
+  const faces = ISL_SPECIAL_DICE[kind].faces;
+  const value = kind === 'espejo' ? normal : kind === 'elegir' ? Math.min(6, Math.max(1, Math.round(Number(chosen)) || 1)) : randomItem(faces);
+  const dice = [normal, value];
+  return { dice, base: 2, chained: kind === 'espejo' ? islChain(dice) : 0, special: { kind, index: 1 } };
+}
+
+/** Dado especial al azar (segun su peso). */
+function islRandomSpecialDie() {
+  const entries = Object.entries(ISL_SPECIAL_DICE);
+  let roll = Math.random() * entries.reduce((sum, [, die]) => sum + die.weight, 0);
+
+  for (const [kind, die] of entries) {
+    roll -= die.weight;
+
+    if (roll < 0) {
+      return kind;
+    }
+  }
+
+  return entries[0][0];
+}
+
+/** Cuando acaba de verse la tirada (con los dados de dobles) y puede empezar a andar. */
+function islRollEnd(roll) {
+  return roll.at + ISL_DICE_SETTLE_MS + roll.chained * ISL_CHAIN_MS + ISL_AFTER_DICE_MS;
+}
+
+/** Dados de la proxima tirada de ese jugador (los extra se suman). */
+function islDiceCount(player) {
+  return (player.singleNext ? 1 : player.diceNext) + player.bonusDice;
+}
+
+/** Texto que sale encima de la cabeza (+4, −3, ¡Atajo!…). tone: up (verde), down (rojo) o info (blanco). */
+function islFx(game, playerId, text, tone, at = Date.now()) {
+  game.seq += 1;
+  game.fx = [...game.fx, { seq: game.seq, playerId, text, tone, at }].slice(-16);
+}
+
+function islProgress(game, player) {
+  return game.tiles[player.position]?.progress || 0;
+}
+
+/* ------------------------------ Orden ------------------------------ */
+
+function islOrderRoll(room, playerId) {
+  const game = room.match.island;
+
+  if (game.stage !== 'order' || game.orderRolls.has(playerId) || !game.players.has(playerId)) {
+    return false;
+  }
+
+  game.seq += 1;
+  game.orderRolls.set(playerId, { dice: [islDie(), islDie()], at: Date.now(), seq: game.seq });
+
+  // Cuando han tirado todos, se espera a que se vean los dados y se ordena.
+  if ([...game.players.keys()].every((id) => game.orderRolls.has(id))) {
+    game.stageEndsAt = Date.now() + ISL_DICE_SETTLE_MS + 1200;
+    islLater(room, game.stageEndsAt, () => islCloseOrder(room));
+  }
+
+  emitMatchState(room);
+  return true;
+}
+
+function islCloseOrder(room) {
+  const game = room.match?.island;
+
+  if (!game || game.stage !== 'order') {
+    return;
+  }
+
+  const ids = [...game.players.keys()];
+  const missing = ids.filter((id) => !game.orderRolls.has(id));
+
+  // A quien no ha tirado, se le tira solo (y se espera a que se vea).
+  if (missing.length) {
+    for (const id of missing) {
+      game.seq += 1;
+      game.orderRolls.set(id, { dice: [islDie(), islDie()], at: Date.now(), seq: game.seq });
+    }
+
+    game.stageEndsAt = Date.now() + ISL_DICE_SETTLE_MS + 1200;
+    islLater(room, game.stageEndsAt, () => islCloseOrder(room));
+    emitMatchState(room);
+    return;
+  }
+
+  const sum = (id) => game.orderRolls.get(id).dice.reduce((total, value) => total + value, 0);
+  const best = (id) => Math.max(...game.orderRolls.get(id).dice);
+  const tiebreak = new Map(ids.map((id) => [id, Math.random()]));
+  game.order = ids.sort((a, b) => sum(b) - sum(a) || best(b) - best(a) || tiebreak.get(a) - tiebreak.get(b));
+  game.stage = 'order-show';
+  game.stageEndsAt = Date.now() + ISL_ORDER_SHOW_MS;
+  islLater(room, game.stageEndsAt, () => islStartRound(room));
+  emitMatchState(room);
+}
+
+/* --------------------------- Rondas y turnos --------------------------- */
+
+function islStartRound(room) {
+  const game = room.match?.island;
+
+  if (!game || game.winnerId) {
+    return;
+  }
+
+  game.round += 1;
+  game.turnIndex = 0;
+
+  if (game.marketCrash && game.round > game.marketCrash.untilRound) {
+    game.marketCrash = null;
+  }
+  game.stage = 'turns';
+  game.stageEndsAt = null;
+  game.pick = null;
+  islStartTurn(room);
+}
+
+function islStartTurn(room) {
+  const game = room.match.island;
+  const playerId = game.order[game.turnIndex];
+  const player = game.players.get(playerId);
+  const now = Date.now();
+
+  game.seq += 1;
+  game.turn = {
+    seq: game.seq,
+    playerId,
+    stage: 'roll',
+    deadline: now + ISL_ROLL_MS,
+    diceCount: islDiceCount(player),
+    roll: null,
+    moves: [],
+    choice: null,
+    gull: null,
+    gate: null,
+    swap: null,
+    rock: null,
+    counter: null,
+    // Animaciones del mono y del iman, el dado verde de la fortuna y el dado especial que te dan.
+    anim: null,
+    fortune: null,
+    gift: null,
+    cinematic: null,
+    // Animacion de un evento con los jugadores (puente, cancela, geiser, cofres, rocas, gaviota y casillas).
+    show: null,
+    // Pasos que le quedaban al pararse en el puente o en las rocas (si no cae en la trampa, los sigue andando).
+    remaining: 0,
+  };
+
+  // Chiringuito: este turno se queda de cañas.
+  if (player.skipNext) {
+    player.skipNext = false;
+    game.turn.stage = 'skip';
+    game.turn.deadline = null;
+    islFx(game, playerId, '🍹 De cañas', 'info');
+    islLater(room, now + ISL_BANNER_MS, () => islEndTurn(room));
+  } else if (game.tiles[player.position].kind === 'goal') {
+    // En el faro no se anda: se vuelve a tirar contra la gaviota.
+    islGull(room);
+    return;
+  } else {
+    islLater(room, game.turn.deadline, () => islRoll(room));
+  }
+
+  emitMatchState(room);
+}
+
+function islRoll(room, useSpecial = false, chosen = null, kind = null) {
+  const game = room.match?.island;
+  const turn = game?.turn;
+
+  if (!turn || turn.stage !== 'roll') {
+    return;
+  }
+
+  clearRoomTimer(room, 'island');
+  const player = game.players.get(turn.playerId);
+  // Con varios dados especiales se tira el que se pida (o el primero).
+  const special = useSpecial ? (kind && player.specialDice.includes(kind) ? kind : player.specialDice[0] || null) : null;
+  game.seq += 1;
+  let roll;
+
+  if (special) {
+    // Uno normal + el especial; los dados extra (chiringuito) se guardan para la siguiente.
+    roll = { seq: game.seq, ...islRollSpecial(special, chosen), at: Date.now() };
+    player.specialDice.splice(player.specialDice.indexOf(special), 1);
+    player.singleNext = false;
+  } else {
+    const count = islDiceCount(player);
+    player.singleNext = false;
+    player.bonusDice = 0;
+    roll = { seq: game.seq, ...islRollDice(count), at: Date.now() };
+  }
+
+  const rolled = roll.dice.reduce((sum, value) => sum + value, 0);
+  // Mercado caido: se anda la mitad (redondeando hacia arriba). Contra la gaviota cuenta la tirada entera.
+  const total = rolled > 0 && islCrashActive(game) ? Math.ceil(rolled / 2) : rolled;
+
+  if (total !== rolled) {
+    roll.halved = total;
+  }
+
+  const readyAt = islRollEnd(roll);
+  const tile = game.tiles[player.position];
+  turn.roll = roll;
+  turn.stage = 'rolled';
+  turn.deadline = null;
+
+  if (total <= 0) {
+    // Dado pirata: en negativo retrocede y se acaba el turno; con 0 se queda quieto.
+    islLater(room, readyAt, () => {
+      if (total < 0) {
+        islFx(game, turn.playerId, `🏴‍☠️ ${total}`, 'down');
+        islMoveMany(room, [{ playerId: turn.playerId, delta: total, kind: 'back' }], Date.now() + 300, () => islEndTurn(room));
+      } else {
+        islFx(game, turn.playerId, '🏴‍☠️ 0 · Te quedas quieto', 'info');
+        emitMatchState(room);
+        islLater(room, Date.now() + ISL_FX_MS, () => islEndTurn(room));
+      }
+    });
+  } else if (tile.kind === 'gate' && !game.gateOpen) {
+    // Sigue delante de la cancela cerrada: esta casilla cuenta como su primer paso y vuelve a intentar abrirla.
+    turn.counter = { total, at: readyAt, spent: 1, used: 1 };
+    islLater(room, readyAt, () => islGate(room, Math.max(0, total - 1)));
+  } else {
+    // Contador de pasos de arriba de la pantalla (se va restando con los pasos de los movimientos con `dice`).
+    turn.counter = { total, at: readyAt, spent: 0, used: 0 };
+    islWalk(room, total, readyAt);
+  }
+
+  // Dado del ladron: lo que sale en el se lo resta tambien al que va primero (de los demas).
+  if (special === 'ladron') {
+    islThief(room, roll.dice[1], readyAt);
+  }
+
+  emitMatchState(room);
+}
+
+/**
+ * Casillas donde se para obligatoriamente el del turno: el puente (mientras aguante; si no se rompe sigue con lo que le
+ * quedaba, `turn.remaining`), la cancela cerrada y el faro. Las demas (cofres, geiser, rocas y casillas especiales)
+ * solo hacen algo si se cae justo en ellas: al pasar por encima no pasa nada.
+ */
+function islStops(game, index) {
+  const kind = game.tiles[index].kind;
+
+  if (kind === 'bridge') {
+    return !game.bridgeBroken;
+  }
+
+  return kind === 'goal' || (kind === 'gate' && !game.gateOpen);
+}
+
+/** Siguiente casilla: con el puente roto, del puente se baja al camino de abajo. */
+function islNext(game, at) {
+  return at === ISL.BRIDGE && game.bridgeBroken ? ISL.DETOUR_START : game.tiles[at].next;
+}
+
+/** Casilla anterior: con el puente roto, hacia atras desde el otro lado se vuelve por el camino de abajo. */
+function islPrev(game, at) {
+  return at === ISL.BRIDGE_EXIT && game.bridgeBroken ? ISL.DETOUR_END : game.tiles[at].prev;
+}
+
+/**
+ * Camino hacia delante. El del turno se para en los desafios; los demas (empujados por un minijuego) se quedan justo
+ * antes de un desafio para no saltarselo (las rocas no les paran).
+ */
+function islPathForward(game, from, steps, mover = true) {
+  const path = [from];
+  let at = from;
+
+  for (let step = 0; step < steps; step += 1) {
+    const next = islNext(game, at);
+
+    if (next === null) {
+      break;
+    }
+
+    if (!mover && islStops(game, next) && !['goal', 'boulders'].includes(game.tiles[next].kind)) {
+      break;
+    }
+
+    at = next;
+    path.push(at);
+
+    if (mover && islStops(game, at)) {
+      break;
+    }
+  }
+
+  return path;
+}
+
+/** Casillas hacia atras hasta la primera de un tipo (si no hay ninguna, 3). */
+function islStepsBackTo(game, from, kind) {
+  let at = from;
+
+  for (let step = 1; step < game.tiles.length; step += 1) {
+    at = islPrev(game, at);
+
+    if (at === null || at === undefined) {
+      break;
+    }
+
+    if (game.tiles[at].kind === kind) {
+      return step;
+    }
+  }
+
+  return 3;
+}
+
+function islPathBack(game, from, steps) {
+  const path = [from];
+  let at = from;
+
+  for (let step = 0; step < steps; step += 1) {
+    const prev = islPrev(game, at);
+
+    if (prev === null) {
+      break;
+    }
+
+    at = prev;
+    path.push(at);
+  }
+
+  return path;
+}
+
+/** Anade un movimiento (los clientes lo animan con el reloj del servidor) y deja al jugador en su destino. */
+function islAddMove(game, playerId, path, kind, startsAt, stepMs, extra = {}) {
+  game.seq += 1;
+  const now = Date.now();
+  game.turn.moves = [
+    ...game.turn.moves.filter((move) => move.startsAt + (move.path.length - 1) * move.stepMs > now - 4000),
+    { seq: game.seq, playerId, path, kind, startsAt, stepMs, ...extra },
+  ];
+  game.players.get(playerId).position = path[path.length - 1];
+  return startsAt + Math.max(0, path.length - 1) * stepMs;
+}
+
+/**
+ * Pasos de la tirada que gasta un movimiento (`dice`) y los que ya se habian gastado antes en el turno (`before`):
+ * con eso el contador de arriba de la pantalla va restando casilla a casilla.
+ */
+function islCounterSteps(turn, dice) {
+  const before = turn.counter ? turn.counter.used : 0;
+
+  if (turn.counter) {
+    turn.counter.used += dice;
+  }
+
+  return { dice, before };
+}
+
+/** El del turno anda su tirada. */
+function islWalk(room, steps, startsAt) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const player = game.players.get(turn.playerId);
+
+  // Si empieza en el puente (en pie), primero decide por donde va.
+  if (player.position === ISL.BRIDGE && !game.bridgeBroken && steps > 0) {
+    turn.remaining = steps;
+    turn.stage = 'moving';
+    islLater(room, startsAt, () => islChallenge(room, 'bridge'));
+    emitMatchState(room);
+    return;
+  }
+
+  const path = islPathForward(game, player.position, steps);
+  turn.remaining = steps - (path.length - 1);
+  const run = steps >= 7;
+  const endsAt = islAddMove(game, turn.playerId, path, run ? 'run' : 'walk', startsAt, run ? ISL_RUN_STEP_MS : ISL_STEP_MS, islCounterSteps(turn, path.length - 1));
+  turn.stage = 'moving';
+  islLater(room, endsAt + 250, () => islLand(room));
+  emitMatchState(room);
+}
+
+/** Mueve a varios a la vez (casillas, roca, duelos) y sigue cuando han llegado todos. */
+function islMoveMany(room, entries, startsAt, then) {
+  const game = room.match.island;
+  const stepMs = { fly: 170, back: 260, run: ISL_RUN_STEP_MS, blast: ISL_BLAST_STEP_MS };
+  let endsAt = startsAt;
+
+  for (const entry of entries) {
+    const { playerId, kind } = entry;
+    let delta = entry.delta;
+
+    // Mercado caido: retroceder cuenta el doble (menos la voladura y el viento de la gaviota, que van a un sitio fijo).
+    if (delta < 0 && kind !== 'blast' && !entry.exact && islCrashActive(game)) {
+      delta *= 2;
+      islFx(game, playerId, '📉 ×2', 'down', startsAt);
+    }
+
+    const from = game.players.get(playerId).position;
+    const mover = playerId === game.turn.playerId;
+    const path = delta >= 0 ? islPathForward(game, from, delta, mover) : islPathBack(game, from, -delta);
+
+    if (mover) {
+      // Lo que le sobra si se para en el puente o en las rocas (hacia atras no se para en ningun sitio).
+      game.turn.remaining = delta > 0 ? delta - (path.length - 1) : 0;
+    }
+
+    if (path.length > 1) {
+      endsAt = Math.max(endsAt, islAddMove(game, playerId, path, kind, startsAt, stepMs[kind] || ISL_STEP_MS));
+    }
+  }
+
+  emitMatchState(room);
+  islLater(room, endsAt + 350, then);
+}
+
+/**
+ * Animacion de un evento con los jugadores de verdad (la misma que se preparo con bots): los de `cast` ya estan en su
+ * casilla de llegada y el cliente los hace con muñecos iguales mientras dura. `then` cuando acaba.
+ * show: { kind, ms, tile, cast, variant?, path?, spot?, stops? }
+ */
+function islShow(room, show, then) {
+  const game = room.match.island;
+  const turn = game.turn;
+  game.seq += 1;
+  const at = Date.now() + ISL_SHOW_DELAY_MS;
+  turn.show = { seq: game.seq, at, ...show };
+  turn.stage = 'effect';
+  emitMatchState(room);
+  islLater(room, at + show.ms, then);
+  return at;
+}
+
+/** Animacion de una casilla que mueve al del turno por `path` (ola, resaca, remolino, atajo, mal de ojo). */
+function islShowMove(room, kind, path, then, { msKey, ...extra } = {}) {
+  const game = room.match.island;
+  const playerId = game.turn.playerId;
+  game.players.get(playerId).position = path[path.length - 1];
+  return islShow(room, { kind, ms: ISL_SHOW_MS[msKey || kind], tile: path[0], cast: [playerId], path, ...extra }, then);
+}
+
+/** Casillas de una a otra (hacia delante o hacia atras; por el camino de abajo si el puente esta roto). */
+function islRouteBetween(game, from, to) {
+  for (const step of [islNext, islPrev]) {
+    const path = [from];
+    let at = from;
+
+    while (at !== to && path.length < 200) {
+      const next = step(game, at);
+
+      if (next === null || next === undefined) {
+        break;
+      }
+
+      at = next;
+      path.push(at);
+    }
+
+    if (at === to) {
+      return path.length > 1 ? path : [from, to];
+    }
+  }
+
+  return [from, to];
+}
+
+/** Casillas que retrocede (con el mercado caido, el doble; sale el aviso encima de la cabeza). */
+function islBackSteps(game, playerId, steps, at = Date.now()) {
+  if (!islCrashActive(game)) {
+    return steps;
+  }
+
+  islFx(game, playerId, '📉 ×2', 'down', at);
+  return steps * 2;
+}
+
+/** Tras avanzar por un efecto: si ha caido en un desafio, se juega; si no, se acaba el turno. */function islAfterForward(room) {
+  const game = room.match.island;
+  const tile = game.tiles[game.players.get(game.turn.playerId).position];
+
+  if (islChallengeOpen(game, tile.kind)) {
+    islChallenge(room, tile.kind);
+  } else if (tile.kind === 'boulders' && !game.rockUsed) {
+    islBoulders(room, tile);
+  } else if (tile.kind === 'gate' && !game.gateOpen) {
+    islGate(room, game.turn.remaining || 0);
+  } else if (tile.kind === 'goal') {
+    islGull(room);
+  } else {
+    islEndTurn(room);
+  }
+}
+
+/** Si un desafio de eleccion sigue activo (el puente roto o los cofres ya abiertos ya no hacen nada). */
+function islChallengeOpen(game, kind) {
+  return (kind === 'bridge' && !game.bridgeBroken) || (kind === 'chests' && !game.chestsUsed) || kind === 'geyser';
+}
+
+/** Efecto de la casilla donde ha acabado el del turno. */
+function islLand(room) {
+  const game = room.match?.island;
+  const turn = game?.turn;
+
+  if (!turn || game.winnerId) {
+    return;
+  }
+
+  const playerId = turn.playerId;
+  const player = game.players.get(playerId);
+  const tile = game.tiles[player.position];
+  const now = Date.now();
+  const end = () => islEndTurn(room);
+  const endSoon = () => {
+    emitMatchState(room);
+    islLater(room, Date.now() + ISL_FX_MS, end);
+  };
+  // El escudo de la botella libra de la siguiente trampa.
+  const shielded = () => {
+    if (!player.shield) {
+      return false;
+    }
+
+    player.shield = false;
+    islFx(game, playerId, '🛡️ ¡Te libras!', 'info');
+    endSoon();
+    return true;
+  };
+  turn.stage = 'effect';
+
+  switch (tile.kind) {
+    case 'forward': {
+      // Ola a favor: le lleva surfeando hasta su casilla (se para antes en un desafio).
+      const path = islPathForward(game, player.position, tile.value);
+      turn.remaining = tile.value - (path.length - 1);
+      islFx(game, playerId, `🌊 +${tile.value}`, 'up');
+      islShowMove(room, 'forward', path, () => islAfterForward(room));
+      return;
+    }
+    case 'back':
+      if (!shielded()) {
+        // Resaca: el agua le arrastra hacia atras.
+        const steps = islBackSteps(game, playerId, tile.value);
+        islFx(game, playerId, `🌀 −${steps}`, 'down');
+        islShowMove(room, 'back', islPathBack(game, player.position, steps), end);
+      }
+      return;
+    case 'whirl': {
+      if (!shielded()) {
+        // Remolino: se lo lleva volando hacia atras.
+        const steps = islBackSteps(game, playerId, 5 + crypto.randomInt(4));
+        islFx(game, playerId, `🌪️ −${steps}`, 'down');
+        islShowMove(room, 'whirl', islPathBack(game, player.position, steps), end);
+      }
+      return;
+    }
+    case 'lucky':
+      islLucky(room);
+      return;
+    case 'unlucky':
+      if (!shielded()) {
+        islUnlucky(room);
+      }
+      return;
+    case 'swap':
+      islSwap(room);
+      return;
+    case 'bar':
+      // Chiringuito: se tumba en la hamaca y se queda dormido (pierde el turno siguiente y se lleva un dado mas).
+      player.skipNext = true;
+      player.bonusDice += 1;
+      islFx(game, playerId, '🍹 Turno de cañas · +1 dado', 'info');
+      islShow(room, { kind: 'bar', ms: ISL_SHOW_MS.bar, tile: tile.index, cast: [playerId] }, end);
+      return;
+    case 'shortcut':
+      // Atajo: se cuela entre los arbustos y sale de un salto en la casilla del otro lado.
+      islFx(game, playerId, '🌿 ¡Atajo!', 'up');
+      islShowMove(room, 'shortcut', [tile.index, tile.target], end);
+      return;
+    case 'zipline': {
+      // Tirolina: del camino de abajo hasta el otro lado del puente, colgado del cable.
+      islFx(game, playerId, '🚡 ¡Tirolina!', 'up');
+      const endsAt = islAddMove(game, playerId, [tile.index, tile.target], 'zip', now + 600, ISL_ZIP_MS);
+      emitMatchState(room);
+      islLater(room, endsAt + 400, () => islAfterForward(room));
+      return;
+    }
+    case 'monkey':
+      islMonkey(room);
+      return;
+    case 'magnet':
+      islMagnet(room);
+      return;
+    case 'fortune':
+      islFortune(room);
+      return;
+    case 'dice':
+      islGiveDie(room);
+      return;
+    case 'evil':
+      islEvil(room);
+      return;
+    case 'boulders':
+      if (game.rockUsed) {
+        end();
+      } else {
+        islBoulders(room, tile);
+      }
+
+      return;
+    case 'gate':
+      if (game.gateOpen) {
+        end();
+      } else {
+        islGate(room, turn.remaining || 0);
+      }
+
+      return;
+    case 'duel': {
+      const options = game.order.filter((id) => id !== playerId);
+      turn.stage = 'choice';
+      turn.choice = { kind: 'duel', options, deadline: now + ISL_CHOICE_MS, picked: null, result: null };
+      islLater(room, turn.choice.deadline, () => islChoose(room, randomItem(options)));
+      emitMatchState(room);
+      return;
+    }
+    case 'versus': {
+      // 1 contra todos: le rodean los rivales (hasta 3 en la animacion) y saca musculo.
+      const others = game.order.filter((id) => id !== playerId);
+      islFx(game, playerId, '⚔️ ¡1 contra todos!', 'info');
+      islShow(room, { kind: 'versus', ms: ISL_SHOW_MS.versus, tile: tile.index, cast: [playerId, ...others.slice(0, 3)] }, () =>
+        islStartSoloMinigame(room, [playerId, ...others], 'versus'),
+      );
+      return;
+    }
+    case 'bridge':
+    case 'chests':
+    case 'geyser':
+      if (islChallengeOpen(game, tile.kind)) {
+        islChallenge(room, tile.kind);
+      } else {
+        end();
+      }
+
+      return;
+    case 'goal':
+      // Nada mas llegar, a tirar contra la gaviota.
+      islFx(game, playerId, '🗼 ¡A por la gaviota!', 'info');
+      emitMatchState(room);
+      islLater(room, Date.now() + 1200, () => islGull(room));
+      return;
+    default:
+      end();
+  }
+}
+
+/** Botella con mensaje: algo bueno al azar. */
+function islLucky(room) {
+  const game = room.match.island;
+  const playerId = game.turn.playerId;
+  const player = game.players.get(playerId);
+  const outcome = randomItem(['move', 'die', 'shield']);
+  const tile = player.position;
+  // Sale la botella del suelo, la coge, le quita el corcho y lee el mensaje (lo que le toca sale al abrirla).
+  const at = Date.now() + ISL_SHOW_DELAY_MS + 2600;
+
+  if (outcome === 'move') {
+    islFx(game, playerId, '🍾 +3', 'up', at);
+  } else if (outcome === 'die') {
+    player.bonusDice += 1;
+    islFx(game, playerId, '🍾 +1 dado', 'up', at);
+  } else {
+    player.shield = true;
+    islFx(game, playerId, '🍾 🛡️ Escudo', 'up', at);
+  }
+
+  islShow(room, { kind: 'lucky', ms: ISL_SHOW_MS.lucky, tile, cast: [playerId] }, () => {
+    if (outcome === 'move') {
+      islMoveMany(room, [{ playerId, delta: 3, kind: 'run' }], Date.now() + 300, () => islAfterForward(room));
+    } else {
+      islEndTurn(room);
+    }
+  });
+}
+/** Mal de ojo: algo malo al azar. */
+function islUnlucky(room) {
+  const game = room.match.island;
+  const playerId = game.turn.playerId;
+  const player = game.players.get(playerId);
+  const outcome = randomItem(player.bonusDice > 0 ? ['move', 'single', 'dice'] : ['move', 'single']);
+  // El ojo le mira, llega la nube negra y le cae el rayo (y, si toca, sale despedido hacia atras a saltos).
+  const strike = Date.now() + ISL_SHOW_DELAY_MS + 3800;
+
+  if (outcome === 'move') {
+    const steps = islBackSteps(game, playerId, 3, strike);
+    islFx(game, playerId, `🧿 −${steps}`, 'down', strike);
+    islShowMove(room, 'unlucky', islPathBack(game, player.position, steps), () => islEndTurn(room), { variant: 'move' });
+    return;
+  }
+
+  if (outcome === 'single') {
+    player.singleNext = true;
+    islFx(game, playerId, '🧿 La próxima, 1 dado', 'down', strike);
+  } else {
+    player.bonusDice = 0;
+    islFx(game, playerId, '🧿 Pierdes los dados extra', 'down', strike);
+  }
+
+  islShow(room, { kind: 'unlucky', ms: ISL_SHOW_MS.unluckyStay, tile: player.position, cast: [playerId], variant: 'stay' }, () => islEndTurn(room));
+}
+/** Cangrejo cambiazo: dado con las caras de los rivales y cambio de sitio con quien salga. */
+function islSwap(room) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const playerId = turn.playerId;
+  const candidates = game.order.filter((id) => id !== playerId);
+
+  if (!candidates.length) {
+    islEndTurn(room);
+    return;
+  }
+
+  const targetId = randomItem(candidates);
+  turn.stage = 'swap';
+  turn.swap = { kind: 'swap', targetId, candidates, at: Date.now(), spinMs: ISL_SWAP_SPIN_MS };
+  emitMatchState(room);
+
+  islLater(room, Date.now() + ISL_SWAP_SPIN_MS + 700, () => {
+    // Llega el cangrejo, se sube, le lleva hasta el rival, lo coge con las pinzas y lo lanza a su casilla.
+    const mine = game.players.get(playerId).position;
+    const theirs = game.players.get(targetId).position;
+    const path = islRouteBetween(game, mine, theirs);
+    game.players.get(playerId).position = theirs;
+    game.players.get(targetId).position = mine;
+    const at = Date.now() + ISL_SHOW_DELAY_MS;
+    islFx(game, playerId, '🦀 ¡Cambiazo!', 'info', at + 1000);
+    islFx(game, targetId, '🦀 ¡Cambiazo!', 'info', at + 8000);
+    islShow(room, { kind: 'swap', ms: ISL_SHOW_MS.swap, tile: mine, cast: [playerId, targetId], path }, () => islEndTurn(room));
+  });
+}
+
+/** Dado con las caras de los rivales (como el del cangrejo): da vueltas y se para en uno; luego sigue con el. */
+function islRivalDie(room, kind, candidates, then) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const targetId = randomItem(candidates);
+  turn.stage = 'swap';
+  turn.swap = { kind, targetId, candidates, at: Date.now(), spinMs: ISL_SWAP_SPIN_MS };
+  emitMatchState(room);
+  islLater(room, Date.now() + ISL_SWAP_SPIN_MS + 700, () => then(targetId));
+}
+
+/**
+ * Mono ladron: solo actua si algun rival tiene dados especiales. Si solo uno tiene, va directo a por el; si hay varios,
+ * el dado de caras elige entre ellos (cada uno sale en tantas caras como dados especiales tenga). El mono se le sube a la
+ * espalda, le quita uno de sus dados al azar, corre hasta el del turno y se lo da.
+ */
+function islMonkey(room) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const playerId = turn.playerId;
+  const holders = game.order.filter((id) => id !== playerId && game.players.get(id).specialDice.length);
+
+  if (!holders.length) {
+    turn.stage = 'effect';
+    islFx(game, playerId, '🐒 Nadie tiene dados especiales', 'info');
+    emitMatchState(room);
+    islLater(room, Date.now() + ISL_FX_MS, () => islEndTurn(room));
+    return;
+  }
+
+  const steal = (targetId) => {
+    const victim = game.players.get(targetId);
+    const kind = randomItem(victim.specialDice);
+    const at = Date.now();
+    turn.stage = 'effect';
+    turn.anim = { kind: 'monkey', at, playerId, targetId, die: kind, stolen: true };
+    emitMatchState(room);
+    islLater(room, at + ISL_MONKEY_MS, () => {
+      const index = victim.specialDice.indexOf(kind);
+
+      if (index >= 0) {
+        victim.specialDice.splice(index, 1);
+      }
+
+      game.players.get(playerId).specialDice.push(kind);
+      islFx(game, playerId, `🐒 Dado ${ISL_SPECIAL_DICE[kind].name}`, 'up');
+      islFx(game, targetId, `🐒 −1 dado ${ISL_SPECIAL_DICE[kind].name}`, 'down');
+      emitMatchState(room);
+      islLater(room, Date.now() + ISL_FX_MS, () => islEndTurn(room));
+    });
+  };
+
+  if (holders.length === 1) {
+    steal(holders[0]);
+    return;
+  }
+
+  const faces = shuffle(holders.flatMap((id) => Array.from({ length: game.players.get(id).specialDice.length }, () => id)));
+  islRivalDie(room, 'monkey', faces, steal);
+}
+
+/** Iman: el dado de caras elige a un rival y sale volando hasta la casilla del del turno (llega mareado). */
+function islMagnet(room) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const playerId = turn.playerId;
+  const rivals = game.order.filter((id) => id !== playerId);
+
+  if (!rivals.length) {
+    islEndTurn(room);
+    return;
+  }
+
+  islRivalDie(room, 'magnet', rivals, (targetId) => {
+    const at = Date.now();
+    const from = game.players.get(targetId).position;
+    const to = game.players.get(playerId).position;
+    turn.stage = 'effect';
+    turn.anim = { kind: 'magnet', at, playerId, targetId };
+    islFx(game, targetId, '🧲 ¡Atraído!', 'info', at + ISL_MAGNET_PULL_MS);
+
+    if (from !== to) {
+      islAddMove(game, targetId, [from, to], 'magnet', at + ISL_MAGNET_PULL_MS, ISL_MAGNET_FLY_MS);
+    }
+
+    emitMatchState(room);
+    islLater(room, at + ISL_MAGNET_MS, () => islEndTurn(room));
+  });
+}
+
+/** Dado de la fortuna (casilla): dado verde con −5, −5, 0, +6, +6 y +10. */
+function islFortune(room) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const playerId = turn.playerId;
+  const value = randomItem(ISL_FORTUNE_FACES);
+  const at = Date.now() + 500;
+  turn.stage = 'effect';
+  turn.fortune = { value, at };
+  emitMatchState(room);
+  islLater(room, at + ISL_DICE_SETTLE_MS + 700, () => {
+    if (value > 0) {
+      islFx(game, playerId, `🍀 +${value}`, 'up');
+      islMoveMany(room, [{ playerId, delta: value, kind: 'run' }], Date.now() + 500, () => islAfterForward(room));
+    } else if (value < 0) {
+      islFx(game, playerId, `🍀 −${-value}`, 'down');
+      islMoveMany(room, [{ playerId, delta: value, kind: 'back' }], Date.now() + 500, () => islEndTurn(room));
+    } else {
+      islFx(game, playerId, '🍀 0 · No pasa nada', 'info');
+      emitMatchState(room);
+      islLater(room, Date.now() + ISL_FX_MS, () => islEndTurn(room));
+    }
+  });
+}
+
+/**
+ * Casilla de maldad: evento al azar para todos con su cinematica. Al final de la cinematica todos salen despedidos
+ * hacia atras (nadie pasa de la salida) y se acaba el turno cuando termina. El que ha caido pierde todos sus dados
+ * especiales (en la cinematica le salen disparados).
+ */
+function islEvil(room) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const event = ISL_EVIL_EVENTS.find((entry) => entry.kind === game.evilEvent) || ISL_EVIL_EVENTS[0];
+  const at = Date.now() + 300;
+  turn.stage = 'effect';
+  const player = game.players.get(turn.playerId);
+  islFx(game, turn.playerId, '😈 Casilla de maldad', 'info');
+
+  if (event.kind === 'crash') {
+    // Crack bursatil: nadie pierde dados; al volver al tablero sale el cartel y empieza la penalizacion.
+    turn.cinematic = { kind: event.kind, at };
+    emitMatchState(room);
+    islLater(room, at + event.ruleMs, () => {
+      game.marketCrash = { untilRound: game.round + event.rounds, at: Date.now() };
+      emitMatchState(room);
+      islLater(room, at + event.ms, () => islEndTurn(room));
+    });
+    return;
+  }
+
+  turn.cinematic = { kind: event.kind, at, lostDice: [...player.specialDice] };
+  emitMatchState(room);
+  islLater(room, at + event.blastMs, () => {
+    player.specialDice = [];
+    const entries = game.order.map((playerId) => {
+      const steps = islPathBack(game, game.players.get(playerId).position, event.back).length - 1;
+
+      if (steps > 0) {
+        islFx(game, playerId, `💣 −${steps}`, 'down');
+      }
+
+      return { playerId, delta: -event.back, kind: 'blast' };
+    });
+    islMoveMany(room, entries, Date.now(), () => islLater(room, Math.max(Date.now(), at + event.ms), () => islEndTurn(room)));
+  });
+}
+
+/** Mercado de valores caido (crack bursatil): hasta el final de la ronda `untilRound`. */
+function islCrashActive(game) {
+  return Boolean(game.marketCrash && game.round <= game.marketCrash.untilRound);
+}
+
+/** Con el mercado caido los efectos negativos (retroceder) cuentan el doble. */
+function islNegative(game, steps) {
+  return islCrashActive(game) ? steps * 2 : steps;
+}
+
+/** Casilla dado: un dado especial al azar (se suma a los que ya tenga). */
+function islGiveDie(room) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const playerId = turn.playerId;
+  const player = game.players.get(playerId);
+  const kind = islRandomSpecialDie();
+  player.specialDice.push(kind);
+  turn.stage = 'effect';
+  turn.gift = { kind, at: Date.now() };
+  islFx(game, playerId, `🎲 ¡Dado ${ISL_SPECIAL_DICE[kind].name}!`, 'up');
+  emitMatchState(room);
+  islLater(room, Date.now() + 2600, () => islEndTurn(room));
+}
+
+/** Dado del ladron: el que va primero (de los demas) retrocede lo que ha salido en el dado especial. */
+function islThief(room, value, at) {
+  const game = room.match.island;
+  const playerId = game.turn.playerId;
+  const leader = game.order
+    .filter((id) => id !== playerId)
+    .sort((a, b) => islProgress(game, game.players.get(b)) - islProgress(game, game.players.get(a)))[0];
+
+  if (!leader || value <= 0) {
+    return;
+  }
+
+  const steps = islNegative(game, value);
+  const path = islPathBack(game, game.players.get(leader).position, steps);
+  islFx(game, leader, `🦹 −${steps}`, 'down', at);
+
+  if (path.length > 1) {
+    islAddMove(game, leader, path, 'back', at, 260);
+  }
+}
+
+/**
+ * Desafio final (el faro): al caer en el (o al empezar el turno en el) el del turno tira contra la gaviota con el boton
+ * (si no, se tira solo al acabar el tiempo). La primera vez con un unico dado; las siguientes con 2, o con 1 si quedo
+ * ultimo o en negativo en el ultimo minijuego. Nunca con dados especiales ni extra. La gaviota tira 2 y hay que sacarle
+ * mas; si no, el vendaval le arrastra hasta la casilla de las rocas.
+ */
+function islGull(room) {
+  const game = room.match?.island;
+  const turn = game?.turn;
+
+  if (!turn || game.winnerId) {
+    return;
+  }
+
+  const playerId = turn.playerId;
+  const player = game.players.get(playerId);
+  const first = !player.gullTries;
+  const count = first ? 1 : player.diceNext === 1 ? 1 : 2;
+  const deadline = Date.now() + ISL_GULL_ROLL_MS;
+  turn.gull = { count, first, mine: null, dice: null, at: null, win: null, deadline };
+  turn.remaining = 0;
+  turn.stage = 'gull-roll';
+  turn.deadline = deadline;
+  islFx(game, playerId, `🐦 ${count === 1 ? '1 dado' : '2 dados'} contra la gaviota`, 'info');
+  emitMatchState(room);
+  islLater(room, deadline, () => islGullRoll(room));
+}
+
+function islGullRoll(room) {
+  const game = room.match?.island;
+  const turn = game?.turn;
+
+  if (!turn || turn.stage !== 'gull-roll' || !turn.gull) {
+    return false;
+  }
+
+  clearRoomTimer(room, 'island');
+  const playerId = turn.playerId;
+  const player = game.players.get(playerId);
+  player.gullTries = (player.gullTries || 0) + 1;
+  const mine = Array.from({ length: turn.gull.count }, () => islDie());
+  const gullDice = [islDie(), islDie()];
+  const win = mine.reduce((sum, value) => sum + value, 0) > gullDice[0] + gullDice[1];
+  const at = Date.now() + 300;
+  game.seq += 1;
+  turn.gull = { ...turn.gull, mine, dice: gullDice, at, win, deadline: null };
+  turn.deadline = null;
+  turn.stage = 'gull';
+  emitMatchState(room);
+
+  islLater(room, at + ISL_DICE_SETTLE_MS + 1500, () => {
+    if (win) {
+      islFinish(room, playerId);
+      return;
+    }
+
+    // La gaviota se rie, se levanta batiendo las alas y el vendaval le arrastra hasta la casilla de las rocas.
+    const back = islStepsBackTo(game, player.position, 'boulders');
+    const path = islPathBack(game, player.position, back);
+    turn.remaining = 0;
+    player.position = path[path.length - 1];
+    const showAt = islShow(room, { kind: 'gull', ms: ISL_SHOW_MS.gull, tile: path[0], cast: [playerId] }, () => {
+      // Si la roca aun no ha caido, al aterrizar en su casilla se activa (combo).
+      const landing = game.tiles[player.position];
+
+      if (landing.kind === 'boulders' && !game.rockUsed) {
+        islBoulders(room, landing);
+      } else {
+        islEndTurn(room);
+      }
+    });
+    // Cuando el vendaval se lo lleva.
+    islFx(game, playerId, `🐦 −${back}`, 'down', showAt + 3000);
+  });
+  return true;
+}
+/** Lo que hay que sacar (o menos) con un dado para abrir la cancela en el proximo intento. */function islGateTarget(game) {
+  return Math.min(6, 2 + (game.gateAttempts || 0));
+}
+
+/**
+ * Cancela cerrada: el del turno tira un dado (con el boton; si no, se tira solo al acabar el tiempo). Si sale el numero
+ * que toca o menos, la abre a patadas (para toda la partida) y sigue con lo que le quedaba; si no, da las patadas, no
+ * se abre, pierde lo que le quedaba y se queda delante. Cada intento pone mas facil el siguiente.
+ */
+function islGate(room, remaining) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const playerId = turn.playerId;
+  const target = islGateTarget(game);
+  const deadline = Date.now() + ISL_GATE_ROLL_MS;
+  turn.gate = { die: null, target, open: null, at: null, deadline };
+  turn.gateRemaining = remaining;
+  turn.remaining = 0;
+  turn.stage = 'gate';
+  turn.deadline = deadline;
+  islFx(game, playerId, `🚧 Saca ${target} o menos`, 'info');
+  emitMatchState(room);
+  islLater(room, deadline, () => islGateRoll(room));
+}
+
+/** Tirada del dado de la cancela y, cuando se ve, las patadas (se abra o no). */
+function islGateRoll(room) {
+  const game = room.match?.island;
+  const turn = game?.turn;
+
+  if (!turn || turn.stage !== 'gate' || !turn.gate) {
+    return false;
+  }
+
+  clearRoomTimer(room, 'island');
+  const playerId = turn.playerId;
+  const remaining = turn.gateRemaining || 0;
+  const target = turn.gate.target;
+  game.gateAttempts += 1;
+  const die = islDie();
+  const open = die <= target;
+  const at = Date.now() + 300;
+  game.seq += 1;
+  turn.gate = { die, target, open, at, deadline: null };
+  turn.deadline = null;
+  turn.stage = 'effect';
+  emitMatchState(room);
+
+  islLater(room, at + ISL_DICE_SETTLE_MS + 400, () => {
+    const showAt = islShow(room, { kind: 'gate', ms: open ? ISL_SHOW_MS.gateOpen : ISL_SHOW_MS.gateShut, tile: game.players.get(playerId).position, cast: [playerId], variant: open ? 'open' : 'shut' }, () => {
+      if (!open) {
+        islEndTurn(room);
+        return;
+      }
+
+      game.gateOpen = true;
+
+      if (remaining > 0) {
+        islWalk(room, remaining, Date.now() + 300);
+      } else {
+        emitMatchState(room);
+        islLater(room, Date.now() + 600, () => islEndTurn(room));
+      }
+    });
+    // Tras la tercera patada.
+    islFx(game, playerId, open ? '🔓 ¡Cancela abierta!' : '🔒 No se abre', open ? 'up' : 'down', showAt + 5200);
+  });
+  return true;
+}
+/**
+ * Rocas: al pasar o caer en la casilla se desprende la roca de la pedrera (una sola vez por partida). Quien este en
+ * esta casilla y en la de detras (la de debajo de la pedrera) baja corriendo ISL_ROCK_BACK casillas por delante de
+ * ella; el del turno pierde lo que le quedaba por andar.
+ */
+function islBoulders(room, tile) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const playerId = turn.playerId;
+  turn.remaining = 0;
+  game.rockUsed = true;
+  islFx(game, playerId, '🪨 ¡Desprendimiento!', 'down');
+  const at = Date.now() + ISL_SHOW_DELAY_MS;
+  // La roca baja ISL_ROCK_BACK casillas (el doble con el mercado caido) desde la de las rocas. Todos los que esten en su
+  // camino (de la casilla de encima de las rocas hasta la de antes de la de abajo) bajan corriendo por delante de ella
+  // y se juntan en la de abajo del todo.
+  const steps = islCrashActive(game) ? ISL_ROCK_BACK * 2 : ISL_ROCK_BACK;
+  const downhill = islPathBack(game, tile.index, steps);
+  const landing = downhill[downhill.length - 1];
+  const zone = new Set([tile.next, ...downhill.slice(0, -1)].filter((index) => index !== null && index !== undefined));
+  const ordered = [playerId, ...game.order.filter((id) => id !== playerId)];
+  const cast = [];
+  const from = [];
+  const stops = [];
+
+  for (const id of ordered) {
+    const player = game.players.get(id);
+
+    if (!zone.has(player.position)) {
+      continue;
+    }
+
+    if (player.shield) {
+      player.shield = false;
+      islFx(game, id, '🛡️ ¡Te libras!', 'info', at + 3000);
+      continue;
+    }
+
+    const back = islRouteBetween(game, player.position, landing).length - 1;
+
+    if (islCrashActive(game)) {
+      islFx(game, id, '📉 ×2', 'down', at + 4000);
+    }
+
+    islFx(game, id, `🪨 −${back}`, 'down', at + 4000);
+    cast.push(id);
+    from.push(player.position);
+    stops.push(landing);
+    player.position = landing;
+  }
+
+  // Si el del turno se ha librado con el escudo y no hay nadie mas, la roca cae igual (sin nadie corriendo).
+  islShow(room, { kind: 'boulders', ms: ISL_SHOW_MS.boulders, tile: tile.index, cast: cast.length ? cast : [null], from, stops }, () => islEndTurn(room));
+}
+/* ------------------------------ Desafios ------------------------------ */
+
+function islChallenge(room, kind) {
+  const game = room.match.island;
+  const turn = game.turn;
+  const options = kind === 'bridge' ? ['cross', 'detour'] : kind === 'chests' ? [0, 1, 2] : ['risk', 'safe'];
+  const fallback = kind === 'geyser' ? 'safe' : kind === 'bridge' ? 'detour' : randomItem(options);
+  turn.stage = 'choice';
+  turn.choice = { kind, options, deadline: Date.now() + ISL_CHOICE_MS, picked: null, result: null };
+  islLater(room, turn.choice.deadline, () => islChoose(room, fallback));
+  emitMatchState(room);
+}
+
+/** Decision del del turno: rival del duelo, tabla del puente, cofre o arriesgarse en el geiser. */
+function islChoose(room, rawValue) {
+  const game = room.match?.island;
+  const turn = game?.turn;
+  const choice = turn?.choice;
+
+  if (!choice || turn.stage !== 'choice' || choice.picked !== null) {
+    return false;
+  }
+
+  const value = choice.options.find((option) => String(option) === String(rawValue));
+
+  if (value === undefined) {
+    return false;
+  }
+
+  clearRoomTimer(room, 'island');
+  const playerId = turn.playerId;
+  const now = Date.now();
+  choice.picked = value;
+  choice.deadline = null;
+
+  if (choice.kind === 'duel') {
+    // Llega el rival de un salto, se miran, chocan y se señalan; luego, el minijuego entre los dos.
+    choice.result = value;
+    islFx(game, playerId, '⚔️ ¡Duelo!', 'info');
+    islShow(room, { kind: 'duel', ms: ISL_SHOW_MS.duel, tile: game.players.get(playerId).position, cast: [playerId, value] }, () =>
+      islStartSoloMinigame(room, [playerId, value], 'duel'),
+    );
+    return true;
+  }
+
+  if (choice.kind === 'bridge') {
+    // Cruzar (se rompe el 35 % de las veces) o bajar por el camino de abajo. Salir del puente (al otro lado o a la
+    // primera casilla de abajo) va incluido; despues sigue con lo que le quedaba por andar.
+    const remaining = turn.remaining || 0;
+    turn.remaining = 0;
+    const broken = value === 'cross' && Math.random() < ISL_BRIDGE_BREAK;
+    // Lo que ha pasado no se dice hasta verlo en la animacion.
+    const result = value === 'detour' ? 'detour' : broken ? 'broken' : 'safe';
+    emitMatchState(room);
+    islLater(room, now + 900, () => {
+      const player = game.players.get(playerId);
+
+      if (broken) {
+        // Cruza con miedo, cruje, se rompe y cae al rio; la corriente le lleva hasta las piedras y sale por el camino
+        // de abajo. Pierde lo que le quedaba y, desde ahora, todos van por abajo.
+        game.bridgeBroken = true;
+        player.position = ISL.FALL_LANDING;
+        const at = islShow(room, { kind: 'bridge', ms: ISL_SHOW_MS.bridgeBroken, tile: ISL.BRIDGE, cast: [playerId], variant: 'broken' }, () => {
+          choice.result = result;
+          islEndTurn(room);
+        });
+        // El aviso, cuando se rompe (a los 12 s de empezar).
+        islFx(game, playerId, '💦 ¡El puente se rompe!', 'down', at + 12000);
+        return;
+      }
+
+      if (value === 'cross') {
+        // Lo cruza entero (con miedo) hasta la casilla del otro lado y sigue andando lo que le quedaba.
+        player.position = ISL.BRIDGE_EXIT;
+        const at = islShow(room, { kind: 'bridge', ms: ISL_SHOW_MS.bridgeSafe, tile: ISL.BRIDGE, cast: [playerId], variant: 'safe' }, () => {
+          choice.result = result;
+          const rest = islPathForward(game, ISL.BRIDGE_EXIT, remaining);
+          turn.remaining = remaining - (rest.length - 1);
+
+          if (rest.length < 2) {
+            islLand(room);
+            return;
+          }
+
+          const endsAt = islAddMove(game, playerId, rest, 'walk', Date.now() + 200, ISL_STEP_MS, islCounterSteps(turn, rest.length - 1));
+          turn.stage = 'moving';
+          emitMatchState(room);
+          islLater(room, endsAt + 250, () => islLand(room));
+        });
+        islFx(game, playerId, '🌉 ¡Cruzas!', 'up', at + ISL_SHOW_MS.bridgeSafe - 2500);
+        return;
+      }
+
+      const at = Date.now();
+      choice.result = result;
+      islFx(game, playerId, '🥾 Por abajo', 'info');
+      const rest = islPathForward(game, ISL.DETOUR_START, remaining);
+      turn.remaining = remaining - (rest.length - 1);
+      // Bajar del puente (el primer paso) va incluido: no gasta de la tirada.
+      const endsAt = islAddMove(game, playerId, [ISL.BRIDGE, ...rest], 'walk', at, ISL_STEP_MS, { ...islCounterSteps(turn, rest.length - 1), free: 1 });
+      turn.stage = 'moving';
+      emitMatchState(room);
+      islLater(room, endsAt + 250, () => islLand(room));
+    });
+    return true;
+  }
+
+  if (choice.kind === 'chests') {
+    // Lo que hay en cada cofre se sorteo al empezar la partida; solo se abren una vez. Va andando al que ha elegido,
+    // lo abre y sale lo que haya (monedas, nada o el escorpion); despues se ven los tres.
+    const contents = game.chests;
+    game.chestsUsed = true;
+    const prize = contents[value];
+    const variant = prize === '+5' ? 'gold' : prize === '-4' ? 'scorpion' : 'empty';
+    const at = islShow(room, { kind: 'chests', ms: ISL_SHOW_MS.chests, tile: game.players.get(playerId).position, cast: [playerId], variant, spot: value }, () => {
+      choice.result = contents;
+
+      if (prize === '+5') {
+        islMoveMany(room, [{ playerId, delta: 5, kind: 'run' }], Date.now() + 600, () => islAfterForward(room));
+      } else if (prize === '-4') {
+        islMoveMany(room, [{ playerId, delta: -4, kind: 'back' }], Date.now() + 600, () => islEndTurn(room));
+      } else {
+        emitMatchState(room);
+        islLater(room, Date.now() + ISL_FX_MS, () => islEndTurn(room));
+      }
+    });
+    // Al abrirse la tapa.
+    islFx(game, playerId, prize === '+5' ? '💰 +5' : prize === '-4' ? '🦂 −4' : '🕸️ Vacío', prize === '+5' ? 'up' : prize === '-4' ? 'down' : 'info', at + 3600);
+    return true;
+  }
+
+  // Geiser: si se arriesga, un dado: 4-6 sale disparado hacia delante (+10) y 1-3 hacia atras (−6). Se sube al
+  // monticulo, retumba y el chorro le lanza dando volteretas hasta su casilla.
+  if (value === 'safe') {
+    islFx(game, playerId, '😌 Sin riesgo', 'info');
+    emitMatchState(room);
+    islLater(room, now + ISL_FX_MS, () => islEndTurn(room));
+    return true;
+  }
+
+  const die = islDie();
+  choice.result = { die, at: now };
+  emitMatchState(room);
+  islLater(room, now + ISL_DICE_SETTLE_MS + 700, () => {
+    const player = game.players.get(playerId);
+    const from = player.position;
+    const ahead = die >= 4;
+    let path;
+
+    if (ahead) {
+      path = islPathForward(game, from, 10);
+      turn.remaining = 10 - (path.length - 1);
+    } else {
+      path = islPathBack(game, from, islBackSteps(game, playerId, 6));
+      turn.remaining = 0;
+    }
+
+    const to = path[path.length - 1];
+    const steps = path.length - 1;
+    player.position = to;
+    const at = islShow(room, { kind: 'geyser', ms: ISL_SHOW_MS.geyser, tile: from, cast: [playerId], variant: ahead ? 'forward' : 'back', spot: to }, () =>
+      ahead ? islAfterForward(room) : islEndTurn(room),
+    );
+    // Cuando el chorro le lanza.
+    islFx(game, playerId, ahead ? `🌋 +${steps}` : `🌋 −${steps}`, ahead ? 'up' : 'down', at + 4000);
+  });
+  return true;
+}
+/* ----------------------------- Minijuegos ----------------------------- */
+
+function islEndTurn(room) {
+  const game = room.match?.island;
+
+  if (!game || game.winnerId) {
+    return;
+  }
+
+  if (game.turn) {
+    game.turn.stage = 'done';
+  }
+
+  emitMatchState(room);
+  islLater(room, Date.now() + ISL_PAUSE_MS, () => {
+    game.turnIndex += 1;
+
+    if (game.turnIndex < game.order.length) {
+      islStartTurn(room);
+    } else {
+      islRoundEnd(room);
+    }
+  });
+}
+
+/** Han tirado todos: minijuego por ruleta o, si el ultimo va descolgado, lo elige el entre 3. */
+function islRoundEnd(room) {
+  const game = room.match.island;
+  const options = getAvailableMinigames(room);
+  game.turn = null;
+
+  if (!options.length) {
+    islStartRound(room);
+    return;
+  }
+
+  const ranked = [...game.players.entries()].sort((a, b) => islProgress(game, a[1]) - islProgress(game, b[1]));
+  const [lastId, last] = ranked[0];
+  const gap = ranked[1] ? islProgress(game, ranked[1][1]) - islProgress(game, last) : 0;
+  game.minigame = { kind: 'round', participantIds: null };
+
+  if (ranked[1] && gap >= ISL_FAR_BEHIND) {
+    const choices = shuffle([...options]).slice(0, 3);
+    game.stage = 'pick';
+    game.stageEndsAt = Date.now() + ISL_PICK_MS;
+    game.pick = { pickerId: lastId, gap: Math.round(gap), options: choices.map(toPublicMinigame) };
+    islLater(room, game.stageEndsAt, () => islPickMinigame(room, randomItem(choices).id));
+    emitMatchState(room);
+    return;
+  }
+
+  game.stage = 'round-end';
+  game.stageEndsAt = Date.now() + ISL_BANNER_MS;
+  emitMatchState(room);
+  islLater(room, game.stageEndsAt, () => startRoulette(room));
+}
+
+function islPickMinigame(room, minigameId) {
+  const game = room.match?.island;
+
+  if (!game || game.stage !== 'pick' || !game.pick?.options.some((option) => option.id === minigameId)) {
+    return false;
+  }
+
+  clearRoomTimer(room, 'island');
+  game.stage = 'minigame';
+  game.pick = null;
+  // Sin ruleta: el minijuego elegido directamente (con su cuenta en el ciclo para no repetirlo pronto).
+  room.match.roundNumber += 1;
+  room.match.cycleMinigameIds = [...(room.match.cycleMinigameIds || []), minigameId];
+  room.match.scoreboard = null;
+  room.match.scoreboardRequest = null;
+  startSpecialRound(room, minigameId);
+  return true;
+}
+
+/** Duelo (1 contra 1) o 1 contra todos: ruleta con los minijuegos que valen y solo juegan esos; el resto mira. */
+function islStartSoloMinigame(room, participantIds, kind) {
+  const game = room.match?.island;
+
+  if (!game?.turn) {
+    return;
+  }
+
+  const candidates = getAvailableMinigames(room).filter(
+    (minigame) => !ISL_SOLO_EXCLUDED.includes(minigame.id) && minigame.minPlayers <= participantIds.length,
+  );
+
+  if (!candidates.length) {
+    islFx(game, game.turn.playerId, 'No hay minijuego para esto', 'info');
+    emitMatchState(room);
+    islLater(room, Date.now() + ISL_FX_MS, () => islEndTurn(room));
+    return;
+  }
+
+  game.minigame = { kind, participantIds, soloId: participantIds[0] };
+  game.turn.stage = 'minigame';
+  room.match.forcedParticipantIds = participantIds;
+  startRoulette(room, candidates);
+}
+
+/** Vuelta del minijuego a la isla: dados de la siguiente ronda, o el premio del duelo / 1 contra todos. */
+function finishIslandMinigame(room) {
+  const game = room.match.island;
+  const specialRound = room.match.specialRound;
+  const results = specialRound?.results || [];
+  const minigame = game.minigame || { kind: 'round', participantIds: null };
+  const title = specialRound?.title || 'Minijuego';
+  const scoreOf = (playerId) => {
+    const row = results.find((entry) => entry.playerId === playerId);
+    return row ? Number(row.points ?? row.correctCount ?? 0) || 0 : -999;
+  };
+  // Empates: se mantiene el orden de tirada que habia (la ordenacion es estable).
+  const previousOrder = game.order.filter((playerId) => game.players.has(playerId));
+  const ids = minigame.participantIds || [...previousOrder, ...[...game.players.keys()].filter((playerId) => !previousOrder.includes(playerId))];
+  const ranking = ids.map((playerId) => ({ playerId, score: scoreOf(playerId) })).sort((a, b) => b.score - a.score);
+
+  clearAllRoomTimers(room);
+  room.match.phase = 'island';
+  room.match.specialRound = null;
+  room.match.roulette = null;
+  room.match.scoreboard = null;
+  room.match.scoreboardRequest = null;
+  room.match.forcedParticipantIds = null;
+  game.minigame = null;
+  const at = Date.now() + ISL_RETURN_MS;
+  const shown = ranking.map((row) => ({ ...row, score: row.score === -999 ? null : row.score }));
+  // A veces, al acabar el minijuego, todos se llevan un dado especial al azar (se suma a los que ya tengan).
+  const gifts = Math.random() < ISL_MINIGAME_GIFT_CHANCE ? [...game.players.keys()].map((playerId) => ({ playerId, kind: islRandomSpecialDie() })) : null;
+
+  for (const gift of gifts || []) {
+    game.players.get(gift.playerId).specialDice.push(gift.kind);
+    islFx(game, gift.playerId, `🎁 ¡Dado ${ISL_SPECIAL_DICE[gift.kind].name}!`, 'up', at + 1200);
+  }
+
+  if (minigame.kind === 'round') {
+    // El ultimo (si no han empatado todos) y quien quede en negativo tiran 1 dado en la siguiente ronda.
+    const scores = ranking.map((row) => row.score);
+    const min = Math.min(...scores);
+    const allEqual = scores.every((score) => score === scores[0]);
+    const oneDie = ranking.filter((row) => (row.score === min && !allEqual) || row.score < 0).map((row) => row.playerId);
+
+    for (const [playerId, player] of game.players) {
+      player.diceNext = oneDie.includes(playerId) ? 1 : 2;
+    }
+
+    // La siguiente ronda se tira en el orden en que han quedado en el minijuego (el primero tira el primero).
+    game.order = ranking.map((row) => row.playerId);
+    game.lastMinigame = { kind: 'round', title, ranking: shown, oneDie, gifts };
+    game.stage = 'result';
+    game.stageEndsAt = at + ISL_RESULT_MS;
+    islLater(room, game.stageEndsAt, () => islStartRound(room));
+    emitMatchState(room);
+    return;
+  }
+
+  const turnId = game.turn.playerId;
+  game.turn.stage = 'effect';
+  const after = (forward) => () => (forward ? islAfterForward(room) : islEndTurn(room));
+
+  if (minigame.kind === 'duel') {
+    const [first, second] = ranking;
+    const tie = first.score === second.score;
+    game.lastMinigame = { kind: 'duel', title, ranking: shown, winnerId: tie ? null : first.playerId, gifts };
+
+    if (tie) {
+      islFx(game, first.playerId, '🤝 Empate', 'info', at);
+      islFx(game, second.playerId, '🤝 Empate', 'info', at);
+      emitMatchState(room);
+      islLater(room, at + ISL_FX_MS, () => islEndTurn(room));
+      return;
+    }
+
+    islFx(game, first.playerId, '🏆 +3', 'up', at);
+    islFx(game, second.playerId, '💥 −3', 'down', at);
+    islMoveMany(
+      room,
+      [
+        { playerId: first.playerId, delta: 3, kind: 'run' },
+        { playerId: second.playerId, delta: -3, kind: 'back' },
+      ],
+      at + 500,
+      after(first.playerId === turnId),
+    );
+    return;
+  }
+
+  // 1 contra todos: gana si queda por delante de la mitad (o mas) de los rivales.
+  const soloScore = scoreOf(minigame.soloId);
+  const rivals = ranking.filter((row) => row.playerId !== minigame.soloId);
+  const beaten = rivals.filter((row) => row.score < soloScore).length;
+  const win = beaten >= Math.ceil(rivals.length / 2);
+  game.lastMinigame = { kind: 'versus', title, ranking: shown, winnerId: win ? minigame.soloId : null, soloId: minigame.soloId, gifts };
+
+  if (win) {
+    islFx(game, minigame.soloId, '🏆 +6', 'up', at);
+    islMoveMany(room, [{ playerId: minigame.soloId, delta: 6, kind: 'run' }], at + 500, after(true));
+    return;
+  }
+
+  rivals.forEach((row) => islFx(game, row.playerId, '🎉 +2', 'up', at));
+  islMoveMany(
+    room,
+    rivals.map((row) => ({ playerId: row.playerId, delta: 2, kind: 'walk' })),
+    at + 500,
+    after(false),
+  );
+}
+
+/** Le ha ganado a la gaviota: fin de la partida. Podio: el ganador y despues por lo lejos que haya llegado cada uno. */
+function islFinish(room, winnerId) {
+  const game = room.match.island;
+  const ranked = [winnerId, ...game.order.filter((id) => id !== winnerId).sort((a, b) => islProgress(game, game.players.get(b)) - islProgress(game, game.players.get(a)))];
+
+  clearRoomTimer(room, 'island');
+  game.winnerId = winnerId;
+  game.stage = 'finished';
+  game.turn.stage = 'finished';
+  game.results = ranked.map((playerId, index) => ({
+    playerId,
+    playerName: room.players.get(playerId)?.name || '',
+    position: index + 1,
+    tile: Math.round(islProgress(game, game.players.get(playerId))),
+    points: ranked.length - index,
+  }));
+  islFx(game, winnerId, '🏆 ¡Gana la isla!', 'up');
+  emitMatchState(room);
+  islLater(room, Date.now() + ISL_FINISH_MS, () => enterOwnGameScoreboard(room, game.results));
+}
+
+/* ------------------------------------------------------------------ */
 /* Españolada (el Monopoly; juego propio)                              */
 /* ------------------------------------------------------------------ */
 // Reglas del Monopoly clasico (sin subastas) con hipotecas y tratos. El tablero tiene 9 casillas por lado
@@ -1869,6 +3674,8 @@ function enterOwnGameScoreboard(room, results) {
 
 // Tiempo para decidir antes de tirar (negociar, vender, hipotecar o tirar); al acabar, tira solo.
 const ESP_ROLL_MS = 25000;
+// Tope con el menu de negociar o de construir abierto (el tiempo del turno esta parado mientras tanto).
+const ESP_PANEL_MAX_MS = 120000;
 // La camara se queda en el que compra o construye mientras sale el edificio.
 const ESP_BUILT_MS = 2600;
 const ESP_HOUSE_MS = 15000;
@@ -1882,7 +3689,8 @@ const ESP_STEP_MS = { walk: 430, run: 300, sprint: 220, back: 430, jail: 1400 };
 const ESP_BUY_MS = 15000;
 // Carta de Suerte o Caja B en pantalla: 10 s o hasta que el del turno pulse "Cerrar" (se cierra a todos).
 const ESP_CARD_MS = 10000;
-const ESP_PAUSE_MS = 1300;
+// Pausa al acabar la jugada: da tiempo a ver el baile o la tristeza del jugador antes de pasar el turno.
+const ESP_PAUSE_MS = 2200;
 const ESP_FINISH_MS = 8000;
 
 /** Casillas por lado segun jugadores (siempre impar: el emblematico en el centro). */
@@ -2042,16 +3850,43 @@ function espStartTurn(room, playerId, doubles = 0) {
     rentFlag: null,
     debt: null,
     negotiating: false,
+    building: false,
   };
   setRoomTimer(room, 'espanolada', game.turn.deadline, () => espRoll(room));
   emitMatchState(room);
 }
 
-/** Vuelve a dar los 25 s para decidir antes de tirar (al abrir o cerrar la negociacion). */
+/** Vuelve a dar los 25 s para decidir antes de tirar (al cerrar el menu de negociar o de construir). */
 function espResetRollTimer(room) {
   const turn = room.match.espanolada.turn;
   turn.deadline = Date.now() + ESP_ROLL_MS;
   setRoomTimer(room, 'espanolada', turn.deadline, () => espRoll(room));
+}
+
+/**
+ * Abre el menu de negociar o el de construir: el tiempo del turno se para (deadline null). Para que nadie bloquee la
+ * partida dejandolo abierto, a los 2 minutos se cierra solo y vuelven a correr los 25 s.
+ */
+function espOpenPanel(room, kind) {
+  const turn = room.match.espanolada.turn;
+  turn.negotiating = kind === 'trade';
+  turn.building = kind === 'build';
+  turn.deadline = null;
+  setRoomTimer(room, 'espanolada', Date.now() + ESP_PANEL_MAX_MS, () => espClosePanel(room));
+}
+
+/** Cierra el menu abierto y vuelve a dar 25 s para tirar. */
+function espClosePanel(room) {
+  const turn = room.match?.espanolada?.turn;
+
+  if (!turn || turn.stage !== 'roll') {
+    return;
+  }
+
+  turn.negotiating = false;
+  turn.building = false;
+  espResetRollTimer(room);
+  emitMatchState(room);
 }
 
 /** Tirada (a mano o a los 5 s): dados, carcel y movimiento. */
@@ -2489,13 +4324,10 @@ function espUnmortgageCost(cell) {
   return Math.ceil(espMortgageValue(cell) * 1.1);
 }
 
-/** Se puede vender una casa de esa calle (de forma pareja: primero las que mas tienen). */
+/** Se puede vender una casa de esa calle. */
 function espCanSellHouse(game, cell, playerId) {
-  if (cell.ownerId !== playerId || !cell.houses) {
-    return false;
-  }
-
-  return cell.houses >= Math.max(...game.cells.filter((other) => other.group === cell.group).map((other) => other.houses));
+  // Sin construccion pareja: se vende de cualquier calle que tenga casas.
+  return cell.ownerId === playerId && cell.houses > 0;
 }
 
 /** Se puede hipotecar: propia, sin hipotecar y sin casas en todo su grupo. */
@@ -2704,7 +4536,10 @@ function espNextTurn(room) {
   }
 }
 
-/** Casillas donde ese jugador puede poner una casa ahora: grupo completo, de forma pareja y con dinero. */
+/**
+ * Casillas donde ese jugador puede poner una casa ahora: grupo completo y sin hipotecas, y con dinero. No hace falta
+ * construir parejo: puede llenar una calle (hasta el hotel) y dejar otra del mismo color vacia.
+ */
 function espBuildableCells(game, playerId) {
   const player = game.players.get(playerId);
 
@@ -2713,10 +4548,7 @@ function espBuildableCells(game, playerId) {
       return false;
     }
 
-    const group = game.cells.filter((other) => other.group === cell.group);
-    return (
-      group.every((other) => other.ownerId === playerId && !other.mortgaged) && cell.houses <= Math.min(...group.map((other) => other.houses))
-    );
+    return game.cells.filter((other) => other.group === cell.group).every((other) => other.ownerId === playerId && !other.mortgaged);
   });
 }
 
@@ -8145,7 +9977,9 @@ const CANNON_SURVIVE_POINTS = 10;
 function setupCannon(room) {
   const specialRound = room.match.specialRound;
   const ids = specialRound.participantIds;
-  const cannoneerId = ids[crypto.randomInt(ids.length)];
+  // En La isla (duelo o 1 contra todos) dispara el que ha caido en la casilla; si no, uno al azar.
+  const soloId = room.match.mode === 'island' ? room.match.island?.minigame?.soloId : null;
+  const cannoneerId = soloId && ids.includes(soloId) ? soloId : ids[crypto.randomInt(ids.length)];
   const victims = secureShuffle(ids.filter((playerId) => playerId !== cannoneerId));
 
   specialRound.cannon = {
@@ -9719,22 +11553,18 @@ io.on('connection', (socket) => {
       return;
     }
 
-    const guestsReady = players.filter((player) => player.id !== room.hostId).every((player) => player.ready);
-
-    if (!guestsReady) {
-      callback?.({ ok: false, reason: 'Todos los jugadores deben estar listos antes de iniciar.' });
-      return;
-    }
-
+    // El host puede empezar aunque no todos hayan pulsado "Listo" (el "Listo" solo es un aviso para el host).
     clearAllRoomTimers(room);
     room.match = {
       phase: 'countdown',
       mode: room.settings.mode || 'minigames',
       roundNumber: 0,
       // El bingo es una sola partida (los minijuegos de la bola multicolor no cuentan como rondas).
-      totalRounds: room.settings.mode === 'bingo' || room.settings.mode === 'monopoly' ? 1 : room.settings.rounds,
+      totalRounds: ['bingo', 'monopoly', 'island'].includes(room.settings.mode) ? 1 : room.settings.rounds,
       bingo: null,
       espanolada: null,
+      island: null,
+      forcedParticipantIds: null,
       hostPaused: false,
       hostPauseStartedAt: null,
       hostPauseDeadline: null,
@@ -10271,6 +12101,7 @@ io.on('connection', (socket) => {
 
     if (action === 'roll' && turn.stage === 'roll' && !tradePending) {
       turn.negotiating = false;
+      turn.building = false;
       espRoll(room);
     } else if ((action === 'buy' || action === 'pass') && turn.stage === 'buy') {
       espDecide(room, action === 'buy');
@@ -10279,10 +12110,21 @@ io.on('connection', (socket) => {
       espApplyCard(room);
     } else if ((action === 'house-buy' || action === 'house-pass') && turn.stage === 'house') {
       espHouseDecide(room, action === 'house-buy');
-    } else if ((action === 'trade-open' || action === 'trade-close') && turn.stage === 'roll' && !tradePending) {
-      // Abrir o cerrar el menu de negociar vuelve a dar 25 s.
-      turn.negotiating = action === 'trade-open';
-      espResetRollTimer(room);
+    } else if ((action === 'trade-open' || action === 'build-open') && turn.stage === 'roll' && !tradePending) {
+      // Con el menu de negociar o de construir abierto el tiempo no corre.
+      espOpenPanel(room, action === 'trade-open' ? 'trade' : 'build');
+      emitMatchState(room);
+    } else if ((action === 'trade-close' || action === 'build-close') && turn.stage === 'roll' && !tradePending) {
+      // Al cerrarlo vuelven a correr los 25 s.
+      espClosePanel(room);
+    } else if (
+      action === 'build' && turn.stage === 'roll' && turn.building && !tradePending && cell &&
+      espBuildableCells(game, player.id).some((entry) => entry.index === cell.index)
+    ) {
+      // Casa (o hotel) desde el menu de construir, en cualquier calle de un grupo completo, sin tener que caer en ella.
+      me.money -= cell.houseCost;
+      cell.houses += 1;
+      espLog(room, `${espName(room, player.id)} ${cell.houses === 5 ? 'levanta un hotel' : 'construye una casa'} en ${cell.name}.`);
       emitMatchState(room);
     } else if (action === 'trade-propose' && turn.stage === 'roll' && !tradePending) {
       const error = espProposeTrade(room, player.id, payload);
@@ -10328,6 +12170,45 @@ io.on('connection', (socket) => {
     }
 
     callback?.({ ok: true });
+  });
+
+  // La isla: tirar para el orden, tirar en el turno, decidir (rival, tabla, cofre, geiser) y elegir minijuego.
+  socket.on('match:island-action', (payload = {}, callback) => {
+    const room = getRoomFromPayload(payload);
+    const player = getRequestPlayer(room, payload);
+    const game = room?.match?.island;
+    const action = String(payload.action || '');
+
+    if (!room || !player || !game || room.match.phase !== 'island' || game.winnerId) {
+      callback?.({ ok: false, reason: 'No hay partida en juego.' });
+      return;
+    }
+
+    let ok = false;
+
+    if (action === 'order-roll') {
+      ok = islOrderRoll(room, player.id);
+    } else if (action === 'pick') {
+      ok = game.pick?.pickerId === player.id && islPickMinigame(room, String(payload.value || ''));
+    } else if (game.turn?.playerId !== player.id) {
+      callback?.({ ok: false, reason: 'No es tu turno.' });
+      return;
+    } else if (action === 'roll' && game.turn.stage === 'roll') {
+      // value: 'special:<tipo>' (o 'special:elegir:4' con el dado a elegir) para tirar con uno de sus dados especiales.
+      const value = String(payload.value || '');
+      const [head, kind, chosen] = value.split(':');
+      const known = Object.prototype.hasOwnProperty.call(ISL_SPECIAL_DICE, kind || '');
+      islRoll(room, head === 'special', known ? chosen ?? null : kind ?? null, known ? kind : null);
+      ok = true;
+    } else if (action === 'choose') {
+      ok = islChoose(room, payload.value);
+    } else if (action === 'gate-roll') {
+      ok = islGateRoll(room);
+    } else if (action === 'gull-roll') {
+      ok = islGullRoll(room);
+    }
+
+    callback?.(ok ? { ok: true } : { ok: false, reason: 'Ahora no se puede hacer eso.' });
   });
 
   // Bingo: eleccion de uno de los 4 cartones.

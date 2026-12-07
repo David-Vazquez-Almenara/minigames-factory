@@ -5,6 +5,8 @@
     <span class="dice-number" #diceA></span>
     <span class="dice-number" #diceB></span>
     <span class="dice-number sum" #diceSum></span>
+    <!-- Dinero ganado o perdido sobre la cabeza de cada jugador (los crea el componente en cada cambio). -->
+    <div class="money-layer" #moneyLayer aria-hidden="true"></div>
   </div>
 
   <!-- Minimapa abajo a la izquierda: donde esta cada jugador. -->
@@ -56,6 +58,9 @@
     <button type="button" class="secondary" [disabled]="sending()" (click)="act('jail-card')">🗝️ Usar carta</button>
     }
     }
+    @if (myGroups().length) {
+    <button type="button" class="secondary" [disabled]="sending()" (click)="openBuild()">🏠 Comprar casa</button>
+    }
     <button type="button" class="secondary" [disabled]="sending() || !rivals().length" (click)="openTrade()">🤝 Negociar</button>
     <button type="button" class="roll-button" [disabled]="sending()" (click)="act('roll')">
       🎲 Tirar dados <small>Espacio · {{ secondsLeft() }}s</small>
@@ -73,6 +78,10 @@
   <div class="turn-panel">
     <p class="panel-note">Esperando respuesta al trato…</p>
   </div>
+  }
+
+  @if (canRoll() && !composing() && !building()) {
+  <p class="space-hint">Pulsa espacio para tirar dados</p>
   }
 
   @if (errorText()) {
@@ -121,7 +130,7 @@
     <section class="trade-composer">
       <header class="trade-title">
         <h2>🤝 Negociar</h2>
-        <small class="countdown">{{ secondsLeft() }}s</small>
+        <small class="countdown">{{ timePaused() ? '⏸ Tiempo parado' : secondsLeft() + 's' }}</small>
       </header>
 
       <div class="trade-targets">
@@ -148,6 +157,56 @@
       <div class="action-row">
         <button type="button" class="buy" [disabled]="sending() || !tradeTarget() || tradeEmpty()" (click)="sendTrade()">Enviar oferta</button>
         <button type="button" class="secondary" [disabled]="sending()" (click)="closeTrade()">Cerrar</button>
+      </div>
+    </section>
+  </div>
+  }
+
+  <!-- Comprar casas: primero el grupo de color y despues la calle (sin tener que caer en ella). El tiempo no corre. -->
+  @if (building()) {
+  <div class="overlay dark">
+    <section class="build-panel">
+      <header class="trade-title">
+        @if (buildGroup() && myGroups().length > 1) {
+        <button type="button" class="step back" (click)="buildGroupId.set(null)" aria-label="Volver a los grupos">←</button>
+        }
+        <h2>{{ buildGroup() ? '🏠 Calles ' + buildGroup()!.name.toLowerCase() : '🏠 Comprar casa' }}</h2>
+        <small class="countdown">⏸ Tiempo parado</small>
+      </header>
+
+      @if (buildGroup(); as group) {
+      <p class="panel-hint">Elige la calle: puedes llenar una y dejar otra vacía. Con 4 casas, la siguiente es un hotel.</p>
+      <div class="build-cells">
+        @for (cell of group.cells; track cell.index) {
+        <div class="build-cell">
+          <ng-container *ngTemplateOutlet="deed; context: { $implicit: cell, big: false }" />
+          @if (buildBlock(cell); as reason) {
+          <small class="build-block">{{ reason }}</small>
+          } @else {
+          <button type="button" class="buy" [disabled]="sending()" (click)="build(cell)">
+            {{ cell.houses === 4 ? '🏨 Hotel' : '🏠 Casa' }} · {{ cell.houseCost }} €
+          </button>
+          }
+        </div>
+        }
+      </div>
+      } @else {
+      <p class="panel-hint">Elige uno de tus grupos de color completos.</p>
+      <div class="build-groups">
+        @for (group of myGroups(); track group.id) {
+        <button type="button" class="build-group" [style.--deed-color]="group.color" (click)="buildGroupId.set(group.id)">
+          <span class="swatch" aria-hidden="true"></span>
+          <b>{{ group.name }}</b>
+          <small>{{ group.cells.length }} calles · casa {{ group.houseCost }} €</small>
+          <small>{{ group.full ? '🏨 Todo con hotel' : group.houses ? '🏠 ' + group.houses + ' construidas' : 'Sin construir' }}</small>
+        </button>
+        }
+      </div>
+      }
+
+      <div class="action-row">
+        <span class="build-money">Tu dinero: <b>{{ (me()?.money || 0).toLocaleString('es-ES') }} €</b></span>
+        <button type="button" class="secondary" [disabled]="sending()" (click)="closeBuild()">Cerrar</button>
       </div>
     </section>
   </div>

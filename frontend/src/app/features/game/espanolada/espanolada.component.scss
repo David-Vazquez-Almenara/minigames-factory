@@ -68,6 +68,71 @@
   }
 }
 
+/* ------------------------- Dinero sobre la cabeza ------------------------- */
+
+.money-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+
+  // Los crea el componente a mano (fuera de la plantilla), por eso ::ng-deep.
+  ::ng-deep .money-float {
+    position: absolute;
+    top: 0;
+    left: 0;
+    font-size: 1.5rem;
+    font-weight: 1000;
+    line-height: 1;
+    white-space: nowrap;
+    text-shadow:
+      -2px -2px 0 #000,
+      2px -2px 0 #000,
+      -2px 2px 0 #000,
+      2px 2px 0 #000;
+    opacity: 0;
+    will-change: transform, opacity;
+
+    &.up {
+      color: #7dff8a;
+    }
+
+    &.down {
+      color: #ff6b6b;
+    }
+  }
+}
+
+// "Pulsa espacio": pequeño, rojo y parpadeando suave, encima de la mano de cartas.
+.space-hint {
+  position: absolute;
+  bottom: 104px;
+  left: 50%;
+  z-index: 5;
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 900;
+  color: #e02424;
+  text-shadow:
+    -1px -1px 0 #fff,
+    1px -1px 0 #fff,
+    -1px 1px 0 #fff,
+    1px 1px 0 #fff;
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: soft-blink 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes soft-blink {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0.3;
+  }
+}
+
 /* --------------------------------- Arriba --------------------------------- */
 
 .turn-banner {
@@ -657,8 +722,11 @@ button.secondary {
   justify-self: stretch;
 }
 
+// Algo mas alta que ancha, como una carta (antes quedaba casi cuadrada).
 .mini-deed {
   display: grid;
+  grid-template-rows: 1fr auto auto;
+  min-height: 150px;
   gap: 4px;
   padding: 0 0 6px;
   overflow: hidden;
@@ -669,6 +737,8 @@ button.secondary {
   border-radius: 10px;
 
   b {
+    display: grid;
+    place-items: center;
     padding: 6px;
     font-size: 0.8rem;
     color: #fff;
@@ -695,6 +765,124 @@ button.secondary {
 
 .panel-hint.light {
   text-align: center;
+}
+
+/* --------------------------- Comprar casas -------------------------------- */
+
+.build-panel {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: min(720px, 96vw);
+  max-height: 92vh;
+  padding: 18px;
+  overflow-y: auto;
+  background-color: #fff7ec;
+  border: 4px solid #000;
+  border-radius: 20px;
+  box-shadow: 0 6px 0 #000;
+  animation: card-in 300ms cubic-bezier(0.18, 0.88, 0.3, 1.3) both;
+
+  h2 {
+    margin: 0;
+  }
+
+  .panel-hint {
+    max-width: 520px;
+    color: #444;
+    text-align: center;
+    text-shadow: none;
+  }
+
+  .back {
+    width: 34px;
+    height: 34px;
+    font: inherit;
+    font-weight: 1000;
+    cursor: pointer;
+    background-color: #ffd23f;
+    border: 2px solid #000;
+    border-radius: 8px;
+  }
+
+  .action-row {
+    align-items: center;
+  }
+}
+
+.build-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  justify-self: stretch;
+}
+
+.build-group {
+  display: grid;
+  gap: 4px;
+  padding: 0 0 10px;
+  overflow: hidden;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  background-color: #fff;
+  border: 3px solid #000;
+  border-radius: 14px;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+
+  .swatch {
+    height: 34px;
+    background-color: var(--deed-color);
+    border-bottom: 3px solid #000;
+  }
+
+  b {
+    font-size: 1.05rem;
+  }
+
+  small {
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: #555;
+  }
+
+  &:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 4px 0 #000;
+  }
+}
+
+.build-cells {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+}
+
+.build-cell {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+
+  .buy {
+    width: 100%;
+  }
+}
+
+.build-block {
+  max-width: 150px;
+  padding: 6px 8px;
+  font-size: 0.75rem;
+  font-weight: 900;
+  color: #fff;
+  text-align: center;
+  background-color: #6b6b6b;
+  border: 2px solid #000;
+  border-radius: 8px;
+}
+
+.build-money {
+  font-weight: 700;
 }
 
 /* ------------------------------- Negociar --------------------------------- */

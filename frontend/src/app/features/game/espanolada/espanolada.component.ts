@@ -13,6 +13,18 @@ function cellColor(cell: EspCell): string {
   return cell.kind === 'property' ? cell.color || '#999' : cell.kind === 'station' ? '#1b1b1b' : '#9e9e9e';
 }
 
+/** Nombre de cada grupo de color en el menu de construir. */
+const GROUP_NAMES: Record<string, string> = {
+  brown: 'Marrones',
+  lightblue: 'Celestes',
+  pink: 'Rosas',
+  orange: 'Naranjas',
+  red: 'Rojas',
+  yellow: 'Amarillas',
+  green: 'Verdes',
+  darkblue: 'Azules',
+};
+
 @Component({
   selector: 'app-espanolada',
   imports: [NgTemplateOutlet, PlayerAvatarComponent],
@@ -29,6 +41,12 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
   private readonly diceBRef = viewChild.required<ElementRef<HTMLElement>>('diceB');
   private readonly diceSumRef = viewChild.required<ElementRef<HTMLElement>>('diceSum');
   private readonly minimapRef = viewChild.required<ElementRef<HTMLCanvasElement>>('minimap');
+  private readonly moneyLayerRef = viewChild.required<ElementRef<HTMLElement>>('moneyLayer');
+  /** Dinero ganado o perdido flotando sobre la cabeza (at: hora del servidor en que aparece). */
+  private moneyFloats: Array<{ playerId: string; amount: number; at: number; startedAt: number; element: HTMLElement | null }> = [];
+  private lastMoney = new Map<string, number>();
+  /** Turno en curso: dinero y propiedades al empezar, para saber si la jugada ha salido bien o mal. */
+  private turnStart: { seq: number; playerId: string; money: number; owned: number; reacted: boolean } | null = null;
   private scene?: EspanoladaScene;
   private frameHandle = 0;
   private frameCount = 0;
@@ -70,8 +88,40 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
   });
   readonly cardShown = computed(() => (this.turn()?.stage === 'card' ? this.turn()!.card : null));
   readonly jailCardList = computed(() => Array.from({ length: this.me()?.jailCards || 0 }, (_value, index) => index));
-  readonly myCells = computed(() => (this.state()?.cells || []).filter((cell) => cell.ownerId === this.currentPlayerId));
+  /** Mis cartas agrupadas por color (en el orden del tablero); despues los emblematicos y los servicios. */
+  readonly myCells = computed(() => {
+    const cells = this.state()?.cells || [];
+    const groupStart = new Map<string, number>();
+    cells.forEach((cell) => cell.group && !groupStart.has(cell.group) && groupStart.set(cell.group, cell.index));
+    const key = (cell: EspCell) =>
+      cell.kind === 'property' ? (groupStart.get(cell.group || '') ?? 0) * 100 + cell.index : (cell.kind === 'station' ? 100000 : 200000) + cell.index;
+    return cells.filter((cell) => cell.ownerId === this.currentPlayerId).sort((a, b) => key(a) - key(b));
+  });
   readonly rivals = computed(() => this.players().filter((player) => !player.mine && !player.bankrupt));
+  /** Con el menu de negociar o de construir abierto el tiempo del turno esta parado (el servidor no da plazo). */
+  readonly timePaused = computed(() => this.turn()?.stage === 'roll' && this.turn()?.deadline === null);
+
+  /* Menu de construir: grupos de color completos que tengo y casas en cualquiera de sus calles. */
+  readonly building = signal(false);
+  readonly buildGroupId = signal<string | null>(null);
+  /** Mis grupos completos (todas las calles del color son mias), en el orden del tablero. */
+  readonly myGroups = computed(() => {
+    const cells = this.state()?.cells || [];
+    const groups = new Map<string, EspCell[]>();
+    cells.forEach((cell) => cell.kind === 'property' && cell.group && groups.set(cell.group, [...(groups.get(cell.group) || []), cell]));
+    return [...groups.entries()]
+      .filter(([, group]) => group.every((cell) => cell.ownerId === this.currentPlayerId))
+      .map(([id, group]) => ({
+        id,
+        name: GROUP_NAMES[id] || id,
+        color: cellColor(group[0]),
+        cells: group,
+        houseCost: group[0].houseCost || 0,
+        houses: group.reduce((sum, cell) => sum + cell.houses, 0),
+        full: group.every((cell) => cell.houses >= 5),
+      }));
+  });
+  readonly buildGroup = computed(() => this.myGroups().find((group) => group.id === this.buildGroupId()) || null);
 
   /* Negociacion que estoy preparando (solo en mi pantalla hasta que la envio). */
   readonly composing = signal(false);
@@ -120,6 +170,8 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
         untracked(() => {
           this.scene?.sync(state);
           this.playStateSounds(state);
+          this.trackMoney(state);
+          this.trackReaction(state);
         });
       }
     });
@@ -128,6 +180,15 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
     effect(() => {
       if (this.composing() && !(this.isMyTurn() && this.turn()?.stage === 'roll')) {
         untracked(() => this.resetTrade());
+      }
+    });
+
+    // Igual con el menu de construir; tambien si el servidor lo cierra (a los 2 minutos abierto).
+    effect(() => {
+      const turn = this.turn();
+
+      if (this.building() && !(this.isMyTurn() && turn?.stage === 'roll' && turn.building)) {
+        untracked(() => this.resetBuild());
       }
     });
   }
@@ -172,6 +233,7 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
         this.frameHandle = requestAnimationFrame(loop);
         this.scene?.render(this.matchService.serverNow());
         this.drawDiceNumbers();
+        this.drawMoneyFloats();
         this.frameCount += 1;
 
         if (this.frameCount % 3 === 0) {
@@ -194,7 +256,7 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
   /* -------------------------------- Acciones ------------------------------- */
 
   private readonly onKeydown = (event: KeyboardEvent): void => {
-    if (event.code === 'Space' && this.canRoll() && !this.composing() && !(event.target instanceof HTMLInputElement)) {
+    if (event.code === 'Space' && this.canRoll() && !this.composing() && !this.building() && !(event.target instanceof HTMLInputElement)) {
       event.preventDefault();
       this.zone.run(() => void this.act('roll'));
     }
@@ -341,14 +403,60 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
     );
   }
 
+  /* ------------------------------- Construir ------------------------------- */
+
+  /** Abre el menu de construir (el tiempo se para). Con un solo grupo completo entra directamente en el. */
+  async openBuild(): Promise<void> {
+    const groups = this.myGroups();
+    this.buildGroupId.set(groups.length === 1 ? groups[0].id : null);
+
+    if (await this.act('build-open')) {
+      this.building.set(true);
+    }
+  }
+
+  /** Cierra el menu: vuelven a correr los 25 s para tirar. */
+  closeBuild(): void {
+    this.resetBuild();
+    void this.act('build-close');
+  }
+
+  resetBuild(): void {
+    this.building.set(false);
+    this.buildGroupId.set(null);
+  }
+
+  build(cell: EspCell): void {
+    void this.act('build', { cellIndex: cell.index });
+  }
+
+  /**
+   * Por que no se puede poner casa en esa calle ahora (vacio si se puede). Las mismas reglas que el servidor: grupo sin
+   * hipotecas, maximo un hotel por calle y dinero suficiente (no hace falta construir parejo).
+   */
+  buildBlock(cell: EspCell): string {
+    const group = (this.state()?.cells || []).filter((other) => other.group === cell.group);
+
+    if (cell.houses >= 5) {
+      return 'Ya tiene hotel';
+    }
+
+    if (group.some((other) => other.mortgaged)) {
+      return 'Hay calles hipotecadas';
+    }
+
+    if ((this.me()?.money || 0) < (cell.houseCost || 0)) {
+      return 'No te llega el dinero';
+    }
+
+    return '';
+  }
+
   /* -------------------------- Vender e hipotecar ---------------------------- */
 
   canSellHouse(cell: EspCell): boolean {
-    if (!this.canManage() || cell.ownerId !== this.currentPlayerId || !cell.houses) {
-      return false;
-    }
-
-    return cell.houses >= Math.max(...(this.state()?.cells || []).filter((other) => other.group === cell.group).map((other) => other.houses));
+    // Sin construccion pareja: se vende de cualquier calle con casas.
+    return this.canManage() && cell.ownerId === this.currentPlayerId && cell.houses > 0;
   }
 
   canMortgage(cell: EspCell): boolean {
@@ -397,8 +505,9 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
     const clamp = (value: number) => Math.max(-0.75, Math.min(0.75, value));
     const x = clamp((event.clientX - rect.left) / rect.width - 0.5);
     const y = clamp((event.clientY - rect.top) / rect.height - 0.5);
-    element.style.setProperty('--tilt-x', `${(-y * 22).toFixed(2)}deg`);
-    element.style.setProperty('--tilt-y', `${(x * 26).toFixed(2)}deg`);
+    // Inclinacion suave (antes 22°/26° y en las esquinas se doblaba demasiado).
+    element.style.setProperty('--tilt-x', `${(-y * 11).toFixed(2)}deg`);
+    element.style.setProperty('--tilt-y', `${(x * 13).toFixed(2)}deg`);
     element.style.setProperty('--glare-x', `${((x + 0.5) * 100).toFixed(1)}%`);
     element.style.setProperty('--glare-y', `${((y + 0.5) * 100).toFixed(1)}%`);
   }
@@ -544,6 +653,8 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
     context.fillStyle = 'rgba(207, 232, 214, 0.9)';
     context.fillRect(4, 4, layout.size * scale, layout.size * scale);
 
+    const shirts = new Map(scene.tokenPositions().map((token) => [token.playerId, token.shirt]));
+
     for (const cellLayout of layout.cells) {
       const cell = state.cells[cellLayout.index];
       const across = cellLayout.side % 2 === 0;
@@ -555,6 +666,17 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
       context.strokeStyle = 'rgba(0, 0, 0, 0.55)';
       context.lineWidth = 1;
       context.strokeRect(center.x - width / 2, center.y - height / 2, width, height);
+
+      // Punto con el color del dueño encima de la casilla.
+      if (cell.ownerId) {
+        context.beginPath();
+        context.arc(center.x, center.y, Math.max(2.5, Math.min(width, height) * 0.28), 0, Math.PI * 2);
+        context.fillStyle = shirts.get(cell.ownerId) || '#fff';
+        context.fill();
+        context.lineWidth = 1;
+        context.strokeStyle = '#000';
+        context.stroke();
+      }
     }
 
     const turnPlayerId = state.turn?.playerId;
@@ -574,6 +696,110 @@ export class EspanoladaComponent implements AfterViewInit, OnDestroy {
       context.strokeStyle = active ? '#fff' : '#000';
       context.stroke();
     }
+  }
+
+  /* ------------------------- Dinero y reacciones ---------------------------- */
+
+  /**
+   * Cada cambio de dinero de un jugador sale flotando sobre su cabeza. El cobro de la Salida se apunta al empezar a
+   * andar, asi que se enseña cuando la ficha pasa por la Salida (no al salir).
+   */
+  private trackMoney(state: EspanoladaPublicState): void {
+    const move = state.turn?.move;
+    const firstState = this.lastMoney.size === 0;
+
+    for (const player of state.players) {
+      const before = this.lastMoney.get(player.playerId);
+      this.lastMoney.set(player.playerId, player.money);
+
+      if (firstState || before === undefined || before === player.money) {
+        continue;
+      }
+
+      const amount = player.money - before;
+      let at = this.matchService.serverNow();
+      const goStep = move && move.playerId === player.playerId && state.turn?.stage === 'moving' ? move.path.indexOf(0, 1) : -1;
+
+      if (amount > 0 && goStep > 0) {
+        at = Math.max(at, move!.startsAt + goStep * move!.stepMs);
+      }
+
+      this.moneyFloats.push({ playerId: player.playerId, amount, at, startedAt: 0, element: null });
+    }
+  }
+
+  /**
+   * Al acabar su jugada (compra o construye, o termina el turno), el jugador baila si le ha ido bien (gana dinero o
+   * se queda una propiedad) o se pone triste si ha perdido dinero.
+   */
+  private trackReaction(state: EspanoladaPublicState): void {
+    const turn = state.turn;
+
+    if (!turn) {
+      return;
+    }
+
+    const player = state.players.find((entry) => entry.playerId === turn.playerId);
+    const owned = state.cells.filter((cell) => cell.ownerId === turn.playerId).length;
+
+    if (!this.turnStart || this.turnStart.seq !== turn.seq) {
+      this.turnStart = { seq: turn.seq, playerId: turn.playerId, money: player?.money || 0, owned, reacted: false };
+      return;
+    }
+
+    if (this.turnStart.reacted || (turn.stage !== 'built' && turn.stage !== 'done')) {
+      return;
+    }
+
+    this.turnStart.reacted = true;
+    const gotSomething = turn.stage === 'built' || owned > this.turnStart.owned;
+    const balance = (player?.money || 0) - this.turnStart.money;
+
+    if (gotSomething || balance > 0) {
+      this.scene?.react(turn.playerId, 'dance-big');
+    } else if (balance < 0) {
+      this.scene?.react(turn.playerId, 'sad');
+    }
+  }
+
+  /** Numeros de dinero: suben desde la cabeza y se desvanecen al final (siguen al jugador si se mueve). */
+  private drawMoneyFloats(): void {
+    if (!this.moneyFloats.length || !this.scene) {
+      return;
+    }
+
+    const now = this.matchService.serverNow();
+    const layer = this.moneyLayerRef().nativeElement;
+    const duration = 1900;
+
+    this.moneyFloats = this.moneyFloats.filter((float) => {
+      if (now < float.at) {
+        return true;
+      }
+
+      if (!float.element) {
+        float.startedAt = now;
+        float.element = document.createElement('span');
+        float.element.className = `money-float ${float.amount > 0 ? 'up' : 'down'}`;
+        float.element.textContent = `${float.amount > 0 ? '+' : '−'}${Math.abs(float.amount).toLocaleString('es-ES')} €`;
+        layer.appendChild(float.element);
+        this.audioService.playEffect(float.amount > 0 ? 'money-up' : 'money-down');
+      }
+
+      const progress = (now - float.startedAt) / duration;
+
+      if (progress >= 1) {
+        float.element.remove();
+        return false;
+      }
+
+      const head = this.scene!.headScreen(float.playerId);
+      // Sube de abajo arriba; casi al final se desvanece.
+      const rise = (1 - Math.pow(1 - progress, 2)) * 70;
+      float.element.style.opacity = head.visible ? String(progress < 0.7 ? Math.min(1, progress * 8) : 1 - (progress - 0.7) / 0.3) : '0';
+      float.element.style.transform = `translate(${head.x}px, ${head.y - rise}px) translate(-50%, -50%)`;
+      return true;
+    });
   }
 
   private playStateSounds(state: EspanoladaPublicState): void {

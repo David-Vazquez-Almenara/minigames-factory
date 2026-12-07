@@ -1,4 +1,4 @@
-﻿import { Component, ElementRef, computed, effect, inject, signal, untracked } from '@angular/core';
+﻿import { Component, DestroyRef, ElementRef, computed, effect, inject, signal, untracked } from '@angular/core';
 import { AudioService } from '../../../../core/services/audio.service';
 import { GameTimerService } from '../../../../core/services/game-timer.service';
 import { MatchService } from '../../../../core/services/match.service';
@@ -8,7 +8,10 @@ import { AmongVoteComponent } from './among-vote/among-vote.component';
 import { EjectionComponent } from './ejection/ejection.component';
 import { EJECTION_MS, ImpostorParticipantView, RESULTS_AT_MS, VOTE_REVEAL_MS } from './impostor-timeline';
 
-type ImpostorView = 'turns' | 'voting' | 'vote-reveal' | 'ejection' | 'results';
+/** Tiempo que se ve la tarjeta del rol al recibirla o al pulsarla. */
+const ROLE_VISIBLE_MS = 3000;
+
+type ImpostorView ='turns' | 'voting' | 'vote-reveal' | 'ejection' | 'results';
 
 const NO_EJECTION_REASONS: Record<string, string> = {
   tie: 'Empate',
@@ -49,7 +52,10 @@ export class ImpostorComponent {
     return role?.role === 'impostor' ? role.category : '';
   });
   readonly isParticipant = computed(() => Boolean(this.specialRound()?.participantIds.includes(this.currentPlayerId)));
-  readonly roleHidden = signal(false);
+  readonly roleHidden = signal(true);
+  private roleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Palabra o categoria que ya se ha enseñado sola al llegar (al cambiar, se enseña otra vez 3 s). */
+  private shownSecret = '';
   /** Aviso de palabra nueva (juego propio): se ve unos segundos o hasta que se toca. */
   readonly wordAnnouncement = signal<{ impostor: boolean; value: string } | null>(null);
   private announcedWordRound = 0;
@@ -172,6 +178,22 @@ export class ImpostorComponent {
   });
 
   constructor() {
+    // Al recibir el rol (o una palabra nueva) se enseña la tarjeta 3 s y se oculta sola.
+    effect(() => {
+      const secret = `${this.myRole() || ''}|${this.secretWord()}|${this.secretCategory()}`;
+
+      if (this.myRole() && this.view() === 'turns' && secret !== this.shownSecret) {
+        this.shownSecret = secret;
+        untracked(() => this.revealRole());
+      }
+    });
+
+    inject(DestroyRef).onDestroy(() => {
+      if (this.roleTimer) {
+        clearTimeout(this.roleTimer);
+      }
+    });
+
     effect(() => {
       // Ronda con palabra nueva: se anuncia en cuanto llega (una vez por ronda) con la palabra o la categoria nueva.
       const state = this.state();
@@ -229,8 +251,15 @@ export class ImpostorComponent {
     });
   }
 
-  toggleRoleVisibility(): void {
-    this.roleHidden.update((hidden) => !hidden);
+  /** Enseña la tarjeta del rol 3 s y la vuelve a ocultar (como un boton; pulsar otra vez reinicia los 3 s). */
+  revealRole(): void {
+    this.roleHidden.set(false);
+
+    if (this.roleTimer) {
+      clearTimeout(this.roleTimer);
+    }
+
+    this.roleTimer = setTimeout(() => this.roleHidden.set(true), ROLE_VISIBLE_MS);
   }
 
   async advanceTurn(): Promise<void> {

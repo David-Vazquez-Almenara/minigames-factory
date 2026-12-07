@@ -105,6 +105,8 @@ export class MiiRig {
   /** Altura sobre el suelo (p. ej. subido a un escalon del podio). */
   baseY = 0;
   targetX = 0;
+  /** Tamaño del muñeco (1 = normal); p. ej. los rivales mas pequeños a los lados en movil. */
+  baseScale = 1;
   removed = false;
   /** Ajuste final de la postura en cada fotograma (despues del animo y la pose), para animaciones propias. */
   poseOverride: ((parts: MiiParts) => void) | null = null;
@@ -737,7 +739,7 @@ export class MiiRig {
   private applyEnterAndLeave(time: number): void {
     if (this.leavingAt >= 0) {
       const progress = Math.min(1, (time - this.leavingAt) / 0.45);
-      this.root.scale.setScalar(Math.max(0.001, 1 - progress));
+      this.root.scale.setScalar(Math.max(0.001, (1 - progress) * this.baseScale));
       return;
     }
 
@@ -751,7 +753,7 @@ export class MiiRig {
     const drop = progress < 0.6 ? 1 - Math.pow(progress / 0.6, 2) : 0;
     const bounce = progress >= 0.6 ? Math.sin(((progress - 0.6) / 0.4) * Math.PI) * 0.12 : 0;
     this.root.position.y += drop * 2.6 + bounce;
-    this.root.scale.setScalar(1);
+    this.root.scale.setScalar(this.baseScale);
     this.body.scale.y *= progress >= 0.6 && progress < 0.75 ? 0.9 : 1;
   }
 

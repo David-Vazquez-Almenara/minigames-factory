@@ -7,6 +7,11 @@ export const routes: Routes = [
     component: MainMenuComponent,
   },
   {
+    // Solo para diseñar el mapa de La isla.
+    path: 'dev/isla',
+    loadComponent: () => import('./features/game/island/island-preview.component').then((module) => module.IslandPreviewComponent),
+  },
+  {
     path: '**',
     redirectTo: '',
   },

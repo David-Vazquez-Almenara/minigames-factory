@@ -371,9 +371,31 @@
     justify-content: center;
   }
 
+  // En movil la clasificacion tapaba media pantalla: columna estrecha (sin nombres), solo los 3 primeros y tu fila.
   .standings {
     top: 146px;
-    width: 150px;
+    right: 8px;
+    width: auto;
+    padding: 3px;
+    gap: 2px;
+    background-color: rgba(255, 247, 236, 0.75);
+    border-width: 2px;
+    border-radius: 10px;
+
+    .row {
+      grid-template-columns: 12px auto auto;
+      gap: 3px;
+      padding: 0 3px;
+      font-size: 0.66rem;
+
+      b {
+        display: none;
+      }
+
+      &:nth-child(n + 4):not(.mine) {
+        display: none;
+      }
+    }
   }
 
   .dock {

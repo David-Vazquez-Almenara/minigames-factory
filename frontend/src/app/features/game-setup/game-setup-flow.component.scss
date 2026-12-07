@@ -137,6 +137,10 @@ input[type='checkbox'] {
     background-color: #c8f0d2;
   }
 
+  &.island-card {
+    background-color: #b9ecff;
+  }
+
   &.disabled {
     cursor: default;
     opacity: 0.5;
@@ -205,6 +209,10 @@ input[type='checkbox'] {
 
   &.monopoly-summary {
     background-color: #c8f0d2;
+  }
+
+  &.island-summary {
+    background-color: #b9ecff;
   }
 
   .summary-icon {

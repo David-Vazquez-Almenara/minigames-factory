@@ -71,8 +71,11 @@
     }
   }
 
-  &.hidden-role > :not(.peek-hint) {
-    filter: blur(12px);
+  // Oculta: gris y sin nada del rol (el color no da pistas).
+  &.hidden-role {
+    color: #222;
+    background: #b8b8b8;
+    animation: none;
   }
 }
 

@@ -505,6 +505,265 @@ const SOUNDS = {
     noiseHit(out, 0, { seconds: 0.85, from: 3000, to: 900, q: 1.5, attack: 0.1, decay: 0.4, gain: 0.3 });
     return out;
   },
+
+  // --- La isla (eventos del tablero) -----------------------------------------------------------
+  // Madera que cruje: chirridos graves y temblorosos.
+  'madera-crujido': () => {
+    const out = buffer(0.9);
+    [0, 0.32, 0.55].forEach((start, index) => {
+      const osc = oscillator('saw');
+      const filter = biquad('bandpass', 4);
+      const base = 140 + index * 35;
+      layer(out, start, 0.32, (t, p) => {
+        const grain = 1 + 0.25 * Math.sin(TAU * 38 * t) + (random() < 0.05 ? 0.6 : 0);
+        return filter(osc(base * (1 + 0.15 * p)) * grain, 900 + index * 250) * clamp01(t / 0.04) * clamp01((1 - p) / 0.3) * 0.8;
+      });
+    });
+    return out;
+  },
+  // El puente se rompe: chasquido seco y tablas que se astillan y caen.
+  'madera-rotura': () => {
+    const out = buffer(1.3);
+    noiseHit(out, 0, { seconds: 0.06, type: 'highpass', from: 2500, attack: 0.0005, decay: 0.012, gain: 1 });
+    toneHit(out, 0, { seconds: 0.25, from: 180, to: 80, attack: 0.001, decay: 0.07, gain: 0.8 });
+    [0.03, 0.08, 0.15, 0.22, 0.31].forEach((start, index) =>
+      noiseHit(out, start, { seconds: 0.07, from: 1800 - index * 180, q: 2.5, decay: 0.018, gain: 0.7 - index * 0.08 }),
+    );
+    [0.5, 0.68, 0.9, 1.05].forEach((start, index) => {
+      noiseHit(out, start, { seconds: 0.08, from: 900, q: 3, decay: 0.02, gain: 0.35 - index * 0.05 });
+      toneHit(out, start, { seconds: 0.1, from: 260 - index * 20, to: 190, decay: 0.03, gain: 0.25 });
+    });
+    return out;
+  },
+  // Grito de caida: "aaaah" que baja de tono.
+  'grito-caida': () => {
+    const out = buffer(1.1);
+    const osc = oscillator('saw');
+    const formant = biquad('bandpass', 3);
+    const formant2 = biquad('bandpass', 4);
+    layer(out, 0, 1.05, (t, p) => {
+      const pitch = expLerp(620, 260, p) * (1 + 0.04 * Math.sin(TAU * 7 * t));
+      const voice = osc(pitch);
+      return (formant(voice, 900) * 0.9 + formant2(voice, 1300) * 0.5) * clamp01(t / 0.05) * clamp01((1 - p) / 0.25) * 0.9;
+    });
+    return out;
+  },
+  // Chapoteo: un par de salpicaduras cortas (nadando).
+  chapoteo: () => {
+    const out = buffer(0.5);
+    [0, 0.2].forEach((start, index) => {
+      noiseHit(out, start, { seconds: 0.2, from: 1400 - index * 200, to: 600, q: 1.2, attack: 0.008, decay: 0.05, gain: 0.7 });
+      toneHit(out, start + 0.02, { seconds: 0.1, from: 700 + index * 150, to: 1100, decay: 0.03, gain: 0.25 });
+    });
+    return out;
+  },
+  // Patada contra la cancela: golpe seco y traqueteo de metal.
+  patada: () => {
+    const out = buffer(0.7);
+    toneHit(out, 0, { seconds: 0.2, from: 140, to: 70, attack: 0.001, decay: 0.05, gain: 1 });
+    noiseHit(out, 0, { seconds: 0.08, type: 'lowpass', from: 2200, decay: 0.015, gain: 0.7 });
+    [0.02, 0.09, 0.17, 0.26].forEach((start, index) => bell(out, start, { frequency: 420 + index * 35, seconds: 0.3, decay: 0.08, gain: 0.22 - index * 0.04 }));
+    return out;
+  },
+  // La cancela se abre de golpe: golpe, chirrido de bisagras y choque contra los postes.
+  'cancela-abrir': () => {
+    const out = buffer(1.4);
+    toneHit(out, 0, { seconds: 0.25, from: 150, to: 60, attack: 0.001, decay: 0.07, gain: 1 });
+    noiseHit(out, 0, { seconds: 0.1, type: 'lowpass', from: 2600, decay: 0.02, gain: 0.8 });
+    const osc = oscillator('saw');
+    const filter = biquad('bandpass', 6);
+    layer(out, 0.08, 0.7, (t, p) => filter(osc(expLerp(900, 520, p) * (1 + 0.03 * Math.sin(TAU * 23 * t))), 1600) * clamp01(t / 0.05) * clamp01((1 - p) / 0.3) * 0.7);
+    toneHit(out, 0.82, { seconds: 0.2, from: 120, to: 80, decay: 0.05, gain: 0.7 });
+    bell(out, 0.82, { frequency: 380, seconds: 0.5, decay: 0.15, gain: 0.35 });
+    return out;
+  },
+  // Abrir un cofre: crujido de bisagra y golpe de la tapa.
+  'cofre-abrir': () => {
+    const out = buffer(0.7);
+    const osc = oscillator('saw');
+    const filter = biquad('bandpass', 5);
+    layer(out, 0, 0.4, (t, p) => filter(osc(expLerp(260, 420, p) * (1 + 0.2 * Math.sin(TAU * 31 * t))), 1100) * clamp01(t / 0.03) * clamp01((1 - p) / 0.2) * 0.7);
+    toneHit(out, 0.4, { seconds: 0.2, from: 160, to: 90, attack: 0.001, decay: 0.05, gain: 0.8 });
+    noiseHit(out, 0.4, { seconds: 0.06, type: 'lowpass', from: 1500, decay: 0.015, gain: 0.5 });
+    return out;
+  },
+  // Monedas que saltan y tintinean.
+  monedas: () => {
+    const out = buffer(1.3);
+    for (let index = 0; index < 14; index += 1) {
+      bell(out, index * 0.06 + random() * 0.04, { frequency: 2200 + random() * 1600, seconds: 0.3, decay: 0.07, gain: 0.25, partials: [1, 2.4, 3.9] });
+    }
+    return out;
+  },
+  // Cofre vacio: bocanada de polvo.
+  polvo: () => {
+    const out = buffer(0.9);
+    noiseHit(out, 0, { seconds: 0.85, type: 'lowpass', from: 900, to: 300, q: 0.7, attack: 0.05, decay: 0.25, gain: 0.8 });
+    return out;
+  },
+  // Trombon triste: "wa wa wa waaa".
+  'trombon-triste': () => {
+    const out = buffer(2);
+    [[0, 0.3, 294], [0.36, 0.3, 277], [0.72, 0.3, 262], [1.08, 0.85, 247]].forEach(([start, seconds, frequency], index) => {
+      const osc = oscillator('saw');
+      const filter = biquad('lowpass', 1.2);
+      layer(out, start, seconds, (t, p) => {
+        const wobble = index === 3 ? 1 + 0.03 * Math.sin(TAU * 6 * t) : 1;
+        return filter(osc(frequency * wobble * (index === 3 ? 1 - 0.04 * p : 1)), 900 + 600 * clamp01(t / 0.08)) * clamp01(t / 0.03) * clamp01((1 - p) / 0.25) * 0.8;
+      });
+    });
+    return out;
+  },
+  // Escorpion: chasquidos rapidos de pinzas y un siseo.
+  escorpion: () => {
+    const out = buffer(0.8);
+    [0, 0.08, 0.16, 0.36, 0.44].forEach((start) => noiseHit(out, start, { seconds: 0.03, type: 'highpass', from: 3200, decay: 0.006, gain: 0.8 }));
+    noiseHit(out, 0.2, { seconds: 0.55, type: 'highpass', from: 5000, attack: 0.04, decay: 0.18, gain: 0.45 });
+    return out;
+  },
+  // Retumbar: temblor grave de la tierra.
+  retumbar: () => {
+    const out = buffer(2);
+    const osc = oscillator('sine');
+    const filter = biquad('lowpass', 0.8);
+    layer(out, 0, 2, (t, p) => (filter(white(), 180) * 2.2 + osc(42 + 6 * Math.sin(TAU * 3 * t)) * 0.5) * clamp01(t / 0.4) * clamp01((1 - p) / 0.3) * (0.7 + 0.3 * Math.sin(TAU * 9 * t)));
+    return out;
+  },
+  // Geiser: estallido de agua a presion que se va apagando.
+  geiser: () => {
+    const out = buffer(3);
+    toneHit(out, 0, { seconds: 0.4, from: 90, to: 40, attack: 0.002, decay: 0.12, gain: 0.8 });
+    noiseHit(out, 0, { seconds: 2.9, type: 'lowpass', from: 5000, to: 900, q: 0.6, attack: 0.03, decay: 0.9, gain: 1 });
+    noiseHit(out, 0, { seconds: 2.5, type: 'highpass', from: 3500, attack: 0.05, decay: 0.7, gain: 0.35 });
+    return out;
+  },
+  // Golpe contra la tierra: golpe sordo y un poco de gravilla.
+  'golpe-tierra': () => {
+    const out = buffer(0.6);
+    toneHit(out, 0, { seconds: 0.35, from: 110, to: 45, attack: 0.001, decay: 0.09, gain: 1 });
+    noiseHit(out, 0, { seconds: 0.3, type: 'lowpass', from: 1200, to: 300, decay: 0.07, gain: 0.8 });
+    [0.06, 0.12, 0.2].forEach((start) => noiseHit(out, start, { seconds: 0.03, from: 2600, q: 2, decay: 0.006, gain: 0.25 }));
+    return out;
+  },
+  // Roca rodando: estruendo grave con golpes irregulares.
+  'roca-rodar': () => {
+    const out = buffer(3);
+    const filter = biquad('lowpass', 0.9);
+    layer(out, 0, 3, (t, p) => filter(white(), 260 + 80 * Math.sin(TAU * 2 * t)) * 2 * clamp01(t / 0.15) * clamp01((1 - p) / 0.25));
+    for (let start = 0.1; start < 2.7; start += 0.18 + random() * 0.2) {
+      toneHit(out, start, { seconds: 0.15, from: 85 + random() * 30, to: 50, attack: 0.002, decay: 0.04, gain: 0.5 });
+    }
+    return out;
+  },
+  // Jadeo de cansancio: respiraciones rapidas.
+  jadeo: () => {
+    const out = buffer(2);
+    for (let index = 0; index < 6; index += 1) {
+      const start = index * 0.32;
+      noiseHit(out, start, { seconds: 0.18, from: index % 2 ? 1300 : 1700, q: 1.8, attack: 0.04, decay: 0.06, gain: index % 2 ? 0.45 : 0.6 });
+    }
+    return out;
+  },
+  // Aleteo de la gaviota.
+  aleteo: () => {
+    const out = buffer(0.35);
+    noiseHit(out, 0, { seconds: 0.14, type: 'lowpass', from: 900, to: 400, attack: 0.02, decay: 0.04, gain: 0.9 });
+    noiseHit(out, 0.16, { seconds: 0.12, type: 'lowpass', from: 800, to: 350, attack: 0.02, decay: 0.035, gain: 0.6 });
+    return out;
+  },
+  // Vendaval: rafaga de viento que silba.
+  viento: () => {
+    const out = buffer(2.6);
+    const filter = biquad('bandpass', 2.5);
+    const filter2 = biquad('bandpass', 8);
+    layer(out, 0, 2.6, (t, p) => {
+      const gust = Math.sin(Math.PI * p) * (0.7 + 0.3 * Math.sin(TAU * 1.3 * t));
+      const noise = white();
+      return (filter(noise, 500 + 700 * gust) * 1.2 + filter2(noise, 1100 + 500 * gust) * 0.6) * gust;
+    });
+    return out;
+  },
+  // Gaviota: graznidos que suben y bajan ("¡ja, ja, ja!").
+  gaviota: () => {
+    const out = buffer(1);
+    [0, 0.22, 0.44].forEach((start, index) => {
+      const osc = oscillator('saw');
+      const filter = biquad('bandpass', 3);
+      layer(out, start, 0.2, (t, p) => filter(osc(expLerp(1250 - index * 60, 820, p) * (1 + 0.06 * Math.sin(TAU * 40 * t))), 1800) * clamp01(t / 0.015) * clamp01((1 - p) / 0.35) * 0.9);
+    });
+    return out;
+  },
+
+  // --- La isla (casillas del tablero) ----------------------------------------------------------
+  // Ola: crece, rompe y se deshace en espuma.
+  ola: () => {
+    const out = buffer(2.2);
+    const filter = biquad('lowpass', 0.7);
+    layer(out, 0, 2.2, (t, p) => {
+      const swell = p < 0.45 ? Math.pow(p / 0.45, 2) : Math.exp(-(p - 0.45) * 5);
+      return filter(white(), 400 + 3000 * swell) * swell * 1.4;
+    });
+    noiseHit(out, 0.95, { seconds: 1.1, type: 'highpass', from: 3000, attack: 0.02, decay: 0.35, gain: 0.35 });
+    return out;
+  },
+  // Hojas de arbustos que se agitan.
+  hojas: () => {
+    const out = buffer(0.9);
+    for (let index = 0; index < 9; index += 1) {
+      noiseHit(out, index * 0.08 + random() * 0.04, { seconds: 0.1, type: 'highpass', from: 2500 + random() * 2000, attack: 0.01, decay: 0.03, gain: 0.5 });
+    }
+    return out;
+  },
+  // Corcho que sale de la botella.
+  corcho: () => {
+    const out = buffer(0.3);
+    toneHit(out, 0, { seconds: 0.12, from: 900, to: 380, attack: 0.001, decay: 0.03, gain: 0.8 });
+    noiseHit(out, 0, { seconds: 0.03, type: 'highpass', from: 2500, decay: 0.006, gain: 0.7 });
+    return out;
+  },
+  // Magia: brillo de campanitas que suben.
+  magia: () => {
+    const out = buffer(1.4);
+    [1568, 1976, 2349, 2637, 3136, 3951].forEach((frequency, index) => bell(out, index * 0.07, { frequency, seconds: 0.8, decay: 0.25, gain: 0.3 }));
+    noiseHit(out, 0, { seconds: 1, type: 'highpass', from: 6000, attack: 0.2, decay: 0.3, gain: 0.12 });
+    return out;
+  },
+  // Trueno: chasquido y retumbo que se aleja.
+  trueno: () => {
+    const out = buffer(2.4);
+    noiseHit(out, 0, { seconds: 0.15, type: 'highpass', from: 1500, attack: 0.001, decay: 0.04, gain: 0.9 });
+    const filter = biquad('lowpass', 0.8);
+    layer(out, 0.05, 2.3, (t, p) => filter(white(), expLerp(900, 120, p)) * env(t, 0.03, 0.6) * (0.8 + 0.4 * Math.sin(TAU * 3 * t)) * 2);
+    return out;
+  },
+  // Tornado: viento que gira y silba.
+  tornado: () => {
+    const out = buffer(3);
+    const filter = biquad('bandpass', 3);
+    const low = biquad('lowpass', 0.8);
+    layer(out, 0, 3, (t, p) => {
+      const noise = white();
+      const level = clamp01(t / 0.6) * clamp01((1 - p) / 0.2);
+      return (filter(noise, 700 + 450 * Math.sin(TAU * 2.2 * t)) * 1.3 + low(noise, 200) * 1.5) * level;
+    });
+    return out;
+  },
+  // Ronquido: inspiracion rasposa y silbidito al soltar.
+  ronquido: () => {
+    const out = buffer(1.5);
+    const osc = oscillator('saw');
+    const filter = biquad('lowpass', 2);
+    layer(out, 0, 0.8, (t, p) => filter(osc(70 + 15 * Math.sin(TAU * 30 * t)) + white() * 0.4, 600) * Math.sin(Math.PI * p) * 0.9);
+    toneHit(out, 0.95, { seconds: 0.45, from: 1300, to: 900, attack: 0.08, decay: 0.15, gain: 0.25 });
+    return out;
+  },
+  // Espadas que chocan.
+  espadas: () => {
+    const out = buffer(0.8);
+    noiseHit(out, 0, { seconds: 0.05, type: 'highpass', from: 4000, attack: 0.0005, decay: 0.01, gain: 0.8 });
+    bell(out, 0, { frequency: 2100, seconds: 0.7, decay: 0.22, gain: 0.5, partials: [1, 1.48, 2.67, 3.9] });
+    return out;
+  },
 };
 
 function toWav(samples) {

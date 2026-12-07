@@ -66,6 +66,8 @@ export class GameSetupFlowComponent implements OnInit {
   readonly bingoMode = computed(() => this.settings().mode === 'bingo');
   /** Juego propio Españolada (en los menus se llama Monopoly). */
   readonly monopolyMode = computed(() => this.settings().mode === 'monopoly');
+  /** Juego propio La isla (tablero con un minijuego de los elegidos al final de cada ronda). */
+  readonly islandMode = computed(() => this.settings().mode === 'island');
   readonly impostorMinPlayers = IMPOSTOR_MIN_PLAYERS;
   readonly impostorImage = computed(() => this.minigameCatalog().find((minigame) => minigame.id === 'impostor')?.image || 'assets/minigames/impostor.png');
   readonly enabledMinigameCount = computed(() => this.resolvedEnabledMinigames().length);
@@ -79,11 +81,8 @@ export class GameSetupFlowComponent implements OnInit {
     const lobby = this.lobby();
     const minimum = lobby?.settings.mode === 'impostor' ? IMPOSTOR_MIN_PLAYERS : 2;
 
-    if (!lobby || !this.isHost() || lobby.players.length < minimum || (lobby.settings.mode === 'monopoly' && lobby.players.length > 8)) {
-      return false;
-    }
-
-    return lobby.players.filter((player) => player.id !== lobby.hostId).every((player) => player.ready);
+    // El host puede empezar sin esperar a que todos esten listos.
+    return Boolean(lobby && this.isHost() && lobby.players.length >= minimum && !(lobby.settings.mode === 'monopoly' && lobby.players.length > 8));
   });
   readonly lobbyMiis = computed<MiiStagePlayer[]>(() => {
     const lobby = this.lobby();
@@ -469,7 +468,7 @@ export class GameSetupFlowComponent implements OnInit {
     }
 
     if (!this.canStartGame()) {
-      this.errorMessage.set('Todos los jugadores deben estar listos antes de iniciar.');
+      this.errorMessage.set('Todavía no hay suficientes jugadores para empezar.');
       return;
     }
 

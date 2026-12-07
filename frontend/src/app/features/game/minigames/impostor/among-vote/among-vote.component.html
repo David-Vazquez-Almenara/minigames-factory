@@ -32,10 +32,7 @@
         </span>
 
         <span class="card-body">
-          <strong
-            class="crew-name"
-            [class.own-impostor]="participant.id === currentPlayerId() && myRole() === 'impostor'"
-          >{{ participant.name }}</strong>
+          <strong class="crew-name">{{ participant.name }}</strong>
 
           @if (revealedResult()) {
           <span class="vote-chips">
